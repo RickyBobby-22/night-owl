@@ -1,0 +1,8 @@
+.godot/
+dist/
+export_presets.cfg
+*.log
+.coop_*
+.exp_shots/
+__pycache__/
+*.pyc
