@@ -1,8 +1,9 @@
 .godot/
+shots/
 dist/
-export_presets.cfg
-*.log
-.coop_*
-.exp_shots/
+run.log
+run*.log
+tools/local.env
 __pycache__/
 *.pyc
+sheet.png

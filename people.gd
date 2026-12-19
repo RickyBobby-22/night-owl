@@ -114,9 +114,7 @@ static func paint(pen: Pen, L: Dictionary, act: String, dir: int, frame: int, fl
 		pen.line(Vector2(-6, top + 1), Vector2(-3, -22 + b), sl)
 		if act != "reach":
 			pen.line(Vector2(6, top + 1), Vector2(3, -22 + b), sl)
-		if act == "aim":
-			pen.rect(-1, -28 + b, 0, -24 + b, METAL)
-		elif act == "torch":
+		if act == "torch":
 			pen.rect(2, -28 + b, 3, -24 + b, Color("4a4a56"))
 	# Torso, lit from the upper left.
 	pen.rect(-5, top, 5, bot, coat)
@@ -125,8 +123,15 @@ static func paint(pen: Pen, L: Dictionary, act: String, dir: int, frame: int, fl
 	pen.rect(-5, bot, 5, bot, L.dark)
 	pen.clear(-5, top)
 	pen.clear(5, top)
-	if front and L.hood:
-		pen.rect(0, top + 3, 0, bot - 1, L.dark)
+	if L.hood:
+		pen.rect(-4, bot - 1, 3, bot - 1, L.light)
+		if front:
+			pen.rect(0, top + 3, 0, bot - 1, L.dark)
+			for x in [-2, 2]:
+				pen.rect(x, top + 2, x, top + 4, Color("ffe4bc"))
+		else:
+			pen.rect(-3, top + 3, 2, top + 4, Color("ffe4bc"))
+			pen.rect(-2, top + 5, 1, top + 5, Color("ffb268"))
 	if L.strap:
 		if front:
 			pen.line(Vector2(-4, top + 1), Vector2(3, bot - 1), OUTLINE)
@@ -150,8 +155,6 @@ static func paint(pen: Pen, L: Dictionary, act: String, dir: int, frame: int, fl
 				pen.line(Vector2(6, top + 1), Vector2(1 if both else 2, hy), sl)
 				if act == "aim":
 					pen.rect(-1, hy, 1, hy + 1, skin)
-					pen.rect(-1, hy + 2, 1, hy + 4, METAL)
-					pen.dot(0, hy + 4, Color("4a4a56"))
 				elif act == "phone":
 					pen.rect(-2, hy, 2, hy + 1, skin)
 					pen.rect(-1, hy - 1, 1, hy, Color("22222a"))
@@ -169,8 +172,6 @@ static func paint(pen: Pen, L: Dictionary, act: String, dir: int, frame: int, fl
 			else:
 				pen.line(Vector2(-6, top + 1), Vector2(-4, top - 3), sl)
 				pen.line(Vector2(6, top + 1), Vector2(4, top - 3), sl)
-				pen.rect(-4, -21 + b, 4, -15 + b, SAFE)
-				pen.rect(-4, -21 + b, 4, -21 + b, SAFE.lightened(.2))
 		"swing":
 			pen.line(Vector2(-6, top + 1), Vector2(-1, -12 + b), sl)
 			pen.line(Vector2(6, top + 1), Vector2(1, -12 + b), sl)
@@ -188,7 +189,8 @@ static func paint(pen: Pen, L: Dictionary, act: String, dir: int, frame: int, fl
 	if loot and act != "hands_up":
 		var bx := 6 if front else -9
 		pen.rect(bx, -8 + b, bx + 3, -3, Color("2a2a34"))
-		pen.rect(bx, -8 + b, bx + 3, -8 + b, Color("3a3a46"))
+		pen.rect(bx, -8 + b, bx + 3, -8 + b, Color("888c94"))
+		pen.rect(bx + 1, -6 + b, bx + 2, -6 + b, Color("ffd172"))
 	# Head.
 	var hy0 := -19.5 + b
 	if L.hood:
@@ -271,6 +273,8 @@ static func paint_side(pen: Pen, L: Dictionary, act: String, step: int, b: int, 
 	if L.hood:
 		pen.ell(0, hy0, 4.8, 4.9, coat)
 		pen.rect(-4, top, -1, top + 1, coat)
+		pen.rect(-3, -22 + b, -3, -19 + b, L.light)
+		pen.rect(-2, bot - 1, 1, bot - 1, L.light)
 		for y in range(-22 + b, -14 + b):
 			for x in range(1, 6):
 				if pen.inside(x, y, 0, hy0, 4.8, 4.9):
@@ -303,10 +307,7 @@ static func paint_side(pen: Pen, L: Dictionary, act: String, step: int, b: int, 
 		"aim", "reach", "torch":
 			pen.line(Vector2(-1, top + 1), Vector2(5, top + 2), sl)
 			pen.rect(6, top + 1, 7, top + 2, skin)
-			if act == "aim":
-				pen.rect(8, top + 1, 11, top + 1, METAL)
-				pen.rect(8, top + 2, 8, top + 3, METAL)
-			elif act == "torch":
+			if act == "torch":
 				pen.rect(8, top + 1, 10, top + 2, Color("4a4a56"))
 				pen.rect(11, top + 1, 11, top + 2, Color("e8e4c8"))
 		"phone":
@@ -328,9 +329,6 @@ static func paint_side(pen: Pen, L: Dictionary, act: String, step: int, b: int, 
 				pen.rect(-1, -8 + b, 0, -7 + b, skin)
 		"carry":
 			pen.line(Vector2(-1, top + 1), Vector2(2, -11 + b), sl)
-			pen.rect(2, -15 + b, 8, -8 + b, SAFE)
-			pen.rect(2, -15 + b, 8, -15 + b, SAFE.lightened(.2))
-			pen.dot(6, -12 + b, Color("8a909e"))
 			pen.rect(2, -12 + b, 3, -11 + b, skin)
 		"swing":
 			pen.line(Vector2(-1, top + 1), Vector2(5, top + 1), sl)
@@ -347,22 +345,7 @@ static func paint_side(pen: Pen, L: Dictionary, act: String, step: int, b: int, 
 
 static func extras_front(pen: Pen, L: Dictionary, act: String, front: bool, step: int, b: int, top: int, flags: int) -> void:
 	if flags & 2 != 0:
-		if front:
-			if L.hood:
-				pen.rect(-2, -17 + b, 2, -16 + b, BANDANA)
-			else:
-				pen.rect(-3, -17 + b, 3, -15 + b, BANDANA)
-				pen.dot(-1, -16 + b, BANDANA.lightened(.2))
-				pen.dot(2, -15 + b, BANDANA.lightened(.2))
-		elif not L.hood:
-			pen.rect(0, -17 + b, 1, -16 + b, BANDANA)
-	if act == "carry" and front:
-		pen.rect(-4, -13 + b, 4, -6 + b, SAFE)
-		pen.rect(-4, -13 + b, 4, -13 + b, SAFE.lightened(.2))
-		pen.rect(-4, -6 + b, 4, -6 + b, SAFE.darkened(.3))
-		pen.dot(1, -10 + b, Color("8a909e"))
-		pen.rect(-5, -11 + b, -5, -10 + b, L.skin)
-		pen.rect(5, -11 + b, 5, -10 + b, L.skin)
+		mask_front(pen, L, front, b)
 	if flags & 8 != 0:
 		if act == "swing":
 			if front:
@@ -377,14 +360,40 @@ static func extras_front(pen: Pen, L: Dictionary, act: String, front: bool, step
 			pen.rect(x, hand + 2, x + 1, -1, BAT)
 			pen.rect(x, -2, x + 1, -1, BAT.lightened(.15))
 
+static func mask_front(pen: Pen, L: Dictionary, front: bool, b: int) -> void:
+	var m: Color = L.get("maskc", BANDANA)
+	if not front:
+		if not L.hood:
+			pen.rect(0, -17 + b, 1, -16 + b, m)
+		return
+	if L.get("full", false):
+		pen.rect(-2, -21 + b, 2, -15 + b, m)
+		pen.rect(-3, -20 + b, 3, -16 + b, m)
+		pen.rect(-3, -16 + b, 3, -16 + b, shade(m, .8))
+		pen.rect(-2, -19 + b, -1, -18 + b, EYE)
+		pen.rect(1, -19 + b, 2, -18 + b, EYE)
+		pen.dot(-2, -19 + b, Color("fff2c8"))
+		pen.dot(2, -19 + b, Color("fff2c8"))
+		pen.dot(0, -17 + b, shade(m, .55))
+	else:
+		pen.rect(-3, -17 + b, 3, -15 + b, m)
+		pen.dot(-1, -16 + b, m.lightened(.2))
+		pen.dot(2, -15 + b, m.lightened(.2))
+
+static func mask_side(pen: Pen, L: Dictionary, b: int) -> void:
+	var m: Color = L.get("maskc", BANDANA)
+	if L.get("full", false):
+		pen.rect(2, -21 + b, 4, -15 + b, m)
+		pen.rect(5, -19 + b, 5, -17 + b, m)
+		pen.rect(3, -19 + b, 4, -18 + b, EYE)
+		pen.dot(4, -19 + b, Color("fff2c8"))
+	else:
+		pen.rect(2, -18 + b, 5, -15 + b, m)
+		pen.dot(5, -18 + b, m)
+
 static func extras_side(pen: Pen, L: Dictionary, act: String, step: int, b: int, top: int, flags: int) -> void:
 	if flags & 2 != 0:
-		if L.hood:
-			pen.rect(3, -17 + b, 4, -16 + b, BANDANA)
-		else:
-			pen.rect(1, -18 + b, 5, -15 + b, BANDANA)
-			pen.dot(5, -18 + b, BANDANA)
-			pen.dot(-1, -18 + b, BANDANA)
+		mask_side(pen, L, b)
 	if flags & 8 != 0:
 		if act == "swing":
 			pen.line(Vector2(8, top), Vector2(13, top - 4), BAT)
@@ -526,6 +535,12 @@ static func draw_shadow(c: CanvasItem, p: Dictionary) -> void:
 	c.draw_set_transform(feet + Vector2(1, -2 if p.act == "down" else 0), 0.0, Vector2(1.0, .42))
 	c.draw_circle(Vector2.ZERO, 12. if big else 7., Color(0, 0, 0, .42))
 	c.draw_set_transform_matrix(Transform2D.IDENTITY)
+
+static func draw_shadow_at(c: CanvasItem, p: Dictionary, base: Vector2) -> void:
+	var feet: Vector2 = base + (p.pos * PX).round() + Vector2(0, LIFT - 1)
+	c.draw_set_transform(feet + Vector2(1, -2 if p.act == "down" else 0), 0.0, Vector2(1.0, .42))
+	c.draw_circle(Vector2.ZERO, 12. if p.act == "down" else 7., Color(0, 0, 0, .42))
+	c.draw_set_transform(base)
 
 # Where a held phone or torch sits, in world pixels, for lights drawn in other passes.
 static func item_point(p: Dictionary, item: String) -> Vector2:

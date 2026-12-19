@@ -3,15 +3,15 @@ extends RefCounted
 # Supports:
 #   1. Steamworks Spacewar (AppID 480) P2P Lobbies & Friends Invites (when GodotSteam is present)
 #   2. Direct UDP ENet LAN / IP Co-op (always available, zero dependencies, testable locally)
-#   3. Offline Solo play (with Dee AI crewmate)
-const VERSION := "1.0.0"
+#   3. Offline solo play
+const VERSION := "2.0.0"
 const DEFAULT_PORT := 7777
 const MAX_PLAYERS := 4
 
 var g
 var mode := "solo"           # solo · enet_host · enet_client · steam_host · steam_client
 var status := "SOLO"
-var local_name := "PLAYER"
+var local_name := "YOU"
 var local_slot := 0          # 0 = host, 1..3 = clients
 
 # Steamworks (dynamically bound so the project runs cleanly in both GodotSteam and vanilla Godot)
@@ -30,16 +30,21 @@ var peers := {}
 var sync_t := 0.0
 var prop_sync_t := 0.0
 var input_t := 0.0
+var joined := false
+var hello_t := 1.5
+var silence := 0.            # guest side: seconds since the host was last heard
 
 func _init(game) -> void:
 	g = game
-	if OS.has_environment("USERNAME"):
-		local_name = OS.get_environment("USERNAME").to_upper().substr(0, 12)
 	_init_steam()
 
 func _init_steam() -> void:
 	if not Engine.has_singleton("Steam"):
 		return
+	# automated checks must never show up as the owner playing something
+	for a in OS.get_cmdline_user_args():
+		if a in ["--test", "--shots", "--fps", "--host-test", "--join-test", "--no-steam"]:
+			return
 	steam = Engine.get_singleton("Steam")
 	var init_res: Dictionary = steam.call("steamInitEx") if steam.has_method("steamInitEx") else {"status": 0}
 	var st: int = int(init_res.get("status", 1))
@@ -81,7 +86,8 @@ func peer_count() -> int:
 	return 1 + peers.size()
 
 # ---------------------------------------------------------------- connection lifecycle
-func disconnect_all() -> void:
+func disconnect_all(restore := true) -> void:
+	var was_connected := is_coop()
 	if enet != null:
 		enet.close()
 		enet = null
@@ -92,6 +98,9 @@ func disconnect_all() -> void:
 	peers.clear()
 	mode = "solo"
 	local_slot = 0
+	joined = false
+	if restore and was_connected:
+		g.go_solo()
 	status = "STEAM READY" if steam_ready else "SOLO"
 
 func host_enet(port := DEFAULT_PORT) -> bool:
@@ -102,11 +111,19 @@ func host_enet(port := DEFAULT_PORT) -> bool:
 		status = "HOST FAILED (PORT %d)" % port
 		enet = null
 		return false
+	enet.peer_disconnected.connect(_remove_peer)
 	mode = "enet_host"
 	local_slot = 0
 	status = "HOSTING LAN :%d" % port
 	g.toast("Co-op LAN host open on port %d" % port)
 	return true
+
+func _remove_peer(peer_id: int) -> void:
+	if not peers.has(peer_id):
+		return
+	var peer: Dictionary = peers[peer_id]
+	peers.erase(peer_id)
+	g.peer_left(peer.slot)
 
 func join_enet(ip: String, port := DEFAULT_PORT) -> bool:
 	disconnect_all()
@@ -117,6 +134,7 @@ func join_enet(ip: String, port := DEFAULT_PORT) -> bool:
 		enet = null
 		return false
 	mode = "enet_client"
+	silence = 0.
 	local_slot = 1
 	status = "CONNECTING TO %s:%d..." % [ip, port]
 	return true
@@ -140,6 +158,7 @@ func join_steam(lobby_id: int) -> bool:
 		return false
 	disconnect_all()
 	mode = "steam_client"
+	silence = 0.
 	status = "JOINING STEAM LOBBY..."
 	steam.call("joinLobby", lobby_id)
 	return true
@@ -149,7 +168,7 @@ func refresh_steam_lobbies() -> void:
 		return
 	steam_lobbies.clear()
 	steam.call("addRequestLobbyListDistanceFilter", 3) # WORLDWIDE
-	steam.call("addRequestLobbyListStringFilter", "game", "NightOwl", 0)
+	steam.call("addRequestLobbyListStringFilter", "game", "NightOwl2", 0)
 	steam.call("requestLobbyList")
 
 func open_steam_invite() -> void:
@@ -164,7 +183,7 @@ func _on_steam_lobby_created(connect_code: int, lobby_id: int) -> void:
 		return
 	steam_lobby_id = lobby_id
 	steam_host_id = steam_id
-	steam.call("setLobbyData", lobby_id, "game", "NightOwl")
+	steam.call("setLobbyData", lobby_id, "game", "NightOwl2")
 	steam.call("setLobbyData", lobby_id, "name", local_name + "'S CREW")
 	steam.call("setLobbyData", lobby_id, "ver", VERSION)
 	DisplayServer.clipboard_set(str(lobby_id))
@@ -185,15 +204,17 @@ func _on_steam_lobby_joined(lobby_id: int, _perms: int, _locked: bool, resp: int
 	else:
 		mode = "steam_client"
 		status = "CONNECTED TO STEAM CREW"
-		send_to_host({"t": "hello", "name": local_name}, true)
+		send_to_host({"t": "hello", "name": local_name, "version": VERSION}, true)
 
 func _on_steam_lobby_chat_update(_lobby_id: int, changed_id: int, _making_id: int, state: int) -> void:
 	# 2 = LEFT, 4 = DISCONNECTED
-	if is_host() and (state & 2 != 0 or state & 4 != 0) and peers.has(changed_id):
+	var left := state & (2 | 4 | 8 | 16) != 0
+	if is_client() and left and changed_id == steam_host_id:
+		lose_host()
+	elif is_host() and left and peers.has(changed_id):
 		var slot: int = peers[changed_id].slot
-		var nm: String = peers[changed_id].name
 		peers.erase(changed_id)
-		g.on_peer_left(slot, nm)
+		g.peer_left(slot)
 
 func _on_steam_join_requested(lobby_id: int, _friend_id: int) -> void:
 	join_steam(lobby_id)
@@ -207,8 +228,21 @@ func _on_steam_lobby_list(lobbies: Array) -> void:
 			nm = "NIGHT OWL CREW"
 		steam_lobbies.append({"id": int(lid), "name": nm, "members": cnt})
 
+func in_lobby(id: int) -> bool:
+	if steam_lobby_id == 0:
+		return false
+	for i in int(steam.call("getNumLobbyMembers", steam_lobby_id)):
+		if int(steam.call("getLobbyMemberByIndex", steam_lobby_id, i)) == id:
+			return true
+	return false
+
+func lose_host() -> void:
+	disconnect_all()
+	g.toast("Lost connection to host.")
+
 func _on_steam_p2p_request(remote_id: int) -> void:
-	if steam_ready:
+	# only people in our lobby get to talk to us
+	if steam_ready and in_lobby(remote_id):
 		steam.call("acceptP2PSessionWithUser", remote_id)
 
 # ---------------------------------------------------------------- packet send / recv
@@ -237,7 +271,9 @@ func _decode_pkt(buf: PackedByteArray):
 		if buf.size() < 6:
 			return null
 		var orig_sz := buf.decode_u32(1)
-		if orig_sz == 0 or orig_sz > 65536:
+		# A full block, smoke grid and forty strokes exceed 64 KiB before compression.
+		var limit := 196608 if is_client() and not joined else 65536
+		if orig_sz == 0 or orig_sz > limit:
 			return null
 		raw = buf.slice(5).decompress(orig_sz, FileAccess.COMPRESSION_ZSTD)
 		if raw.size() != orig_sz:
@@ -259,6 +295,7 @@ func send_to_host(pkt: Dictionary, reliable := true) -> void:
 
 func send_to_peer(peer_key, pkt: Dictionary, reliable := true) -> void:
 	var raw := _encode_pkt(pkt)
+	reliable = reliable or raw.size() > 1200
 	if mode == "enet_host" and enet != null:
 		enet.transfer_mode = MultiplayerPeer.TRANSFER_MODE_RELIABLE if reliable else MultiplayerPeer.TRANSFER_MODE_UNRELIABLE
 		enet.set_target_peer(int(peer_key))
@@ -272,16 +309,13 @@ func broadcast(pkt: Dictionary, reliable := false) -> void:
 	for pk in peers.keys():
 		send_to_peer(pk, pkt, reliable)
 
-func send_fx(kind: String, data := {}) -> void:
+func send_ev(kind: String, args: Array) -> void:
 	if is_host() and not peers.is_empty():
-		var pkt := data.duplicate()
-		pkt["t"] = "fx"
-		pkt["k"] = kind
-		broadcast(pkt, true)
+		broadcast({"t": "ev", "k": kind, "a": args}, true)
 
-func send_action(kind: String, arg = null) -> void:
-	if is_client():
-		send_to_host({"t": "act", "k": kind, "arg": arg}, true)
+func act(kind: String, args: Array) -> void:
+	if is_client() and joined:
+		send_to_host({"t": "act", "k": kind, "a": args}, true)
 
 # ---------------------------------------------------------------- per-frame poll & sync
 func poll(dt: float) -> void:
@@ -307,14 +341,14 @@ func poll(dt: float) -> void:
 		enet.poll()
 		if mode == "enet_client" and enet.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED and status.begins_with("CONNECTING"):
 			status = "CONNECTED (LAN)"
-			send_to_host({"t": "hello", "name": local_name}, true)
+			send_to_host({"t": "hello", "name": local_name, "version": VERSION}, true)
 		elif mode == "enet_client" and enet.get_connection_status() == MultiplayerPeer.CONNECTION_DISCONNECTED:
 			status = "DISCONNECTED"
 			disconnect_all()
 			g.toast("Lost connection to host.")
 			return
 		var guard := 0
-		while guard < 64 and enet.get_available_packet_count() > 0:
+		while guard < 64 and enet != null and enet.get_available_packet_count() > 0:
 			guard += 1
 			var sender := enet.get_packet_peer()
 			var raw := enet.get_packet()
@@ -326,28 +360,29 @@ func poll(dt: float) -> void:
 			for pk in peers.keys():
 				peers[pk].stale = peers[pk].get("stale", 0.) + dt
 				if peers[pk].stale > 12.0:
-					var slot: int = peers[pk].slot
-					var nm: String = peers[pk].name
-					peers.erase(pk)
-					g.on_peer_left(slot, nm)
+					_remove_peer(pk)
 
-	# Host: broadcast compact snapshots to clients at 20 Hz + props at 2 Hz.
 	if is_host() and not peers.is_empty():
 		sync_t += dt
 		if sync_t >= 0.05:
 			sync_t = 0.0
-			broadcast(g.build_net_state(), false)
-		prop_sync_t += dt
-		if prop_sync_t >= 0.45:
-			prop_sync_t = 0.0
-			broadcast({"t": "props", "d": g.props.export_state()}, true)
-
-	# Client: stream local inputs to host at 30 Hz once connected.
-	if is_client() and (mode == "steam_client" or (enet != null and enet.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED)):
+			broadcast(g.world_state())
+	if is_client() and mode != "solo":
+		silence += dt
+		# keep knocking until the host answers: the first hello can arrive before the lobby lists us
+		if not joined and (steam_host_id != 0 if mode == "steam_client" else enet != null and enet.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED):
+			hello_t -= dt
+			if hello_t <= 0.:
+				hello_t = 1.5
+				send_to_host({"t": "hello", "name": local_name, "version": VERSION}, true)
+		if silence > 10.:
+			lose_host()
+			return
+	if is_client() and joined:
 		input_t += dt
 		if input_t >= 0.033:
 			input_t = 0.0
-			send_to_host(g.build_client_input(), false)
+			send_to_host({"t": "in", "s": g.pack_player(g.local())}, false)
 
 func _handle_packet(sender, pkt: Dictionary) -> void:
 	var t: String = String(pkt.get("t", ""))
@@ -356,36 +391,61 @@ func _handle_packet(sender, pkt: Dictionary) -> void:
 			peers[sender].stale = 0.0
 		match t:
 			"hello":
+				if peers.has(sender):
+					return
+				if pkt.get("version", "") != VERSION:
+					send_to_peer(sender, {"t": "version"}, true)
+					return
+				if g.scene != "den":
+					send_to_peer(sender, {"t": "busy"}, true)
+					return
 				var slot := _alloc_slot()
 				if slot < 0:
 					send_to_peer(sender, {"t": "full"}, true)
 					return
 				var nm: String = String(pkt.get("name", "CREW %d" % (slot + 1))).substr(0, 12)
-				peers[sender] = {"slot": slot, "name": nm, "stale": 0.0, "in": {}}
-				g.on_peer_joined(slot, nm)
-				send_to_peer(sender, {"t": "welcome", "slot": slot, "snap": g.build_full_welcome()}, true)
+				g.peer_joined(slot, nm)
+				send_ev("peer", [slot, nm])
+				peers[sender] = {"slot": slot, "name": nm, "stale": 0.0}
+				send_to_peer(sender, {"t": "welcome", "version": VERSION, "slot": slot, "snap": g.welcome()}, true)
 			"in":
 				if peers.has(sender):
-					peers[sender]["in"] = pkt
+					var st: Array = pkt.get("s", [])
+					if st.size() == 17 and int(st[0]) == peers[sender].slot:
+						g.put_state(st)
 			"act":
 				if peers.has(sender):
-					g.on_peer_action(peers[sender].slot, String(pkt.get("k", "")), pkt.get("arg"))
+					g.peer_act(peers[sender].slot, String(pkt.get("k", "")), pkt.get("a", []))
 	elif is_client():
+		if mode == "steam_client" and sender != steam_host_id:
+			return
+		silence = 0.
 		match t:
+			"version":
+				disconnect_all()
+				g.toast("Different game versions. Both of you: close the game and start it with the launcher.")
 			"welcome":
+				if pkt.get("version", "") != VERSION:
+					disconnect_all()
+					g.toast("Different game versions. Both of you: close the game and start it with the launcher.")
+					return
 				local_slot = int(pkt.get("slot", 1))
-				g.apply_full_welcome(local_slot, pkt.get("snap", {}))
+				g.take_welcome(local_slot, pkt.get("snap", {}))
+				joined = true
 				status = "IN CO-OP (P%d)" % (local_slot + 1)
 				g.toast("Joined crew as Player %d!" % (local_slot + 1))
 			"full":
 				g.toast("Lobby is full (4/4).")
 				disconnect_all()
+			"busy":
+				disconnect_all()
+				g.toast("They're out on a job. Try again when they're back at the hideout.")
 			"state":
-				g.apply_net_state(pkt)
-			"props":
-				g.props.apply_state(pkt.get("d", []))
-			"fx":
-				g.apply_net_fx(pkt)
+				if joined:
+					g.take_world_state(pkt)
+			"ev":
+				if joined:
+					g.apply_ev(String(pkt.k), pkt.a)
 
 func _alloc_slot() -> int:
 	var used := [0]

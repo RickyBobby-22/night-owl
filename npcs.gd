@@ -1,877 +1,860 @@
 extends RefCounted
-# Everyone who isn't the player, the crew or the police: what they notice, how worried they get and
-# what they do about it. Noticing an event is separate from knowing who did it: a witness only
-# remembers a description (clothes, face, car) if they actually saw the player.
-const L = preload("res://layout.gd")
-const P = preload("res://people.gd")
-const V = preload("res://cars.gd")
-
-# Awareness ladder: unaware → curious → suspicious → alarmed.
-const CURIOUS := .35
-const SUSPICIOUS := .7
+# Everyone who isn't the crew. The host thinks for them; guests only smooth what they are sent.
+const D = preload("res://defs.gd")
+const People = preload("res://people.gd")
+const STAFF := ["clerk", "stocker", "broker", "jeweller", "guard", "watchman"]
+const HARD := ["guard", "watchman", "cop", "swat"]
+const SKIN := ["f0c8a0", "d8a070", "a86c48", "7c4a30", "e8b48c"]
+const HAIR := ["2a1c18", "5a3420", "c89850", "1c1c24", "8a8a94", "7a2c20"]
+const COAT := ["b8503c", "4a7a9c", "c8a040", "5c8a5a", "8a5a94", "d0c8b8", "3c5070", "b86a8a"]
+const CRY := ["OH MY GOD!", "PLEASE!", "DON'T SHOOT!", "SOMEBODY HELP!", "TAKE IT, TAKE IT!"]
 
 var g
-var rng: RandomNumberGenerator
-var tick := 0.
-var delivery_t := 75.
-var van = null
-var driver = null
+var list: Array = []
+var talk := {}             # id -> {t, txt, col}
+var cruisers: Array = []
+var cop_log: Array = []
+var calls: Array = []      # people outside dialling
+var intel := Vector2.ZERO  # where the police think you are
+var cams: Array = []
+var cam_alert := 0.
+var look_t := 0.
+var ids := 0
 
 func _init(game) -> void:
 	g = game
-	rng = game.rng
 
-func setup(p: Dictionary) -> Dictionary:
-	p.merge({"aware": 0., "alarm": false, "alarm_t": 0., "react": "", "mem": null, "sees": false, "seen_t": 0.,
-		"bubble": "", "bubble_t": 0., "call_t": 0., "threat_t": 9., "path": PackedVector2Array(), "goal": Vector2.INF,
-		"last_seen": Vector2.INF, "invest": Vector2.INF, "hide_t": 0., "down_t": 0., "fov": deg_to_rad(120.),
-		"range": 11., "reported": false, "home": p.pos, "routine_t": 0., "distracted": 0.}, false)
-	if p.react == "":
-		var r := rng.randf()
-		p.react = "flee" if r < .45 else ("call" if r < .75 else "hide")
-	return p
+func reset() -> void:
+	list.clear()
+	talk.clear()
+	cruisers.clear()
+	cop_log.clear()
+	calls.clear()
+	cams.clear()
+	cam_alert = 0.
+	ids = 0
+	for d in g.world.data.people:
+		add(d.kind, Vector2(d.x, d.y), float(d.get("face", 1.57)), d.get("armed", ""), d.get("keys", ""))
+	for i in g.world.objs.size():
+		if g.world.objs[i].base == "camera":
+			cams.append(i)
+	if g.scene == "job":
+		intel = g.exit_rect().get_center()
 
-func say(p: Dictionary, text: String, t := 2.4) -> void:
-	p.bubble = text
-	p.bubble_t = t
+func look_for(kind: String, id: int) -> Dictionary:
+	var r := RandomNumberGenerator.new()
+	r.seed = id * 7919 + hash(g.world.name)
+	var skin: String = SKIN[r.randi() % SKIN.size()]
+	var hair: String = HAIR[r.randi() % HAIR.size()]
+	var coat: String = COAT[r.randi() % COAT.size()]
+	match kind:
+		"clerk": return People.look("5fc8a8", "5a3420", "e8b48c", {"cap": Color("3a8a74"), "pants": Color("33384c")})
+		"stocker": return People.look("5fc8a8", hair, skin, {"pants": Color("4a4458")})
+		"broker": return People.look("7c2c40", "c8c8d0", "e8b48c", {"sleeve": Color("e8e2d4"), "pants": Color("2a2430")})
+		"jeweller": return People.look("d8d4c8", hair, skin, {"pants": Color("3a3448")})
+		"guard", "watchman": return People.look("3c4660", hair, skin, {"cap": Color("272e44"), "strap": true, "pants": Color("252838")})
+		"cop": return People.look("2c4a8c", hair, skin, {"cap": Color("1c2c58"), "strap": true, "pants": Color("1c2440")})
+		"swat": return People.look("2a3040", "1c1c24", skin, {"cap": Color("1a1e2a"), "strap": true, "pants": Color("1c202c")})
+	return People.look(coat, hair, skin, {"hood": r.randf() < .18, "pants": Color(["2b2d40", "4a3c34", "39465a"][r.randi() % 3])})
 
-func alarmed(p: Dictionary) -> bool:
-	return p.get("alarm", false)
+func add(kind: String, pos: Vector2, face: float, gun: String, keys: String) -> Dictionary:
+	ids += 1
+	var n := People.make(look_for(kind, ids), pos)
+	n.merge({"id": ids, "kind": kind, "face": face, "home": pos, "home_face": face, "gun": gun, "keys": keys, "state": "calm", "t": 0., "hp": 1., "vel": Vector2.ZERO, "alert": 0., "warn": 0, "path": PackedVector2Array(), "pi": 0, "goal": pos, "repath": 0.,
+		"wait": g.rng.randf_range(.5, 3.), "step_i": ids, "cover": 0., "threat": -1, "last": pos, "aim_t": 0., "cd": 0., "burst": 0, "seen_t": 9., "stuck": 0., "turn": 0., "prev": pos, "net_pos": pos, "net_face": face, "strafe": 1., "bleed": 0., "seed": ids * .37, "what": "", "oi": -1, "told": false}, true)
+	n.hp = {"guard": 2., "watchman": 2., "cop": 2., "swat": 3.6}.get(kind, 1.)
+	list.append(n)
+	return n
 
-# ---------------------------------------------------------------- movement
-func go(p: Dictionary, target: Vector2) -> void:
-	if p.goal.distance_to(target) < .3 and not p.path.is_empty():
+func by_id(id: int) -> Dictionary:
+	for n in list:
+		if n.id == id:
+			return n
+	return {}
+
+func upright(n: Dictionary) -> bool:
+	return n.state not in ["out", "dead", "tied", "stun", "gone"]
+
+func awake_to(n: Dictionary) -> bool:
+	return n.state not in ["calm", "look", "leave", "evac"]
+
+func gatekeeper() -> Dictionary:
+	for n in list:
+		if n.kind == "broker" and n.state in ["calm", "look"]:
+			return n
+	return {}
+
+func say(n: Dictionary, txt: String, col := "ffffff") -> void:
+	g.ev("say", [n.id, txt, col])
+
+func say_local(id: int, txt: String, col: String) -> void:
+	talk[id] = {"t": 2.2, "txt": txt, "col": Color(col)}
+
+func set_state(n: Dictionary, s: String) -> void:
+	n.state = s
+	n.t = 0.
+	n.path = PackedVector2Array()
+	n.stuck = 0.
+	n.aim_t = 0.
+
+# ---------------------------------------------------------------- frame
+func step(dt: float) -> void:
+	for id in talk.keys():
+		talk[id].t -= dt
+		if talk[id].t <= 0.:
+			talk.erase(id)
+	for c in cruisers:
+		move_cruiser(c, dt)
+	if g.net.is_client():
+		for n in list:
+			smooth(n, dt)
 		return
-	p.goal = target
-	p.path = g.sight.path(p.pos, target)
+	look_t -= dt
+	var looking := look_t <= 0.
+	if looking:
+		look_t = .1
+		covering()
+		watch_cameras(.1)
+	for n in list:
+		if n.state == "gone":
+			continue
+		n.t += dt
+		n.cd = maxf(0., n.cd - dt)
+		n.cover = maxf(0., n.cover - dt)
+		n.seen_t += dt
+		var before: Vector2 = n.pos
+		if looking and upright(n) and g.over == "":
+			notice(n, .1)
+		think(n, dt)
+		if n.vel.length_squared() > .02:
+			n.pos = g.world.slide(n.pos, n.vel * dt)
+			if n.vel.length() > 5.5:
+				g.combat.break_windows(n.pos, n.vel * dt * 2. + n.vel.normalized() * .3, true)
+			n.vel *= exp(-dt * (5. if not upright(n) else 9.))
+			if n.state == "dead" and n.vel.length() > 1.2 and n.bleed > 0.:
+				n.bleed -= dt
+				if int(n.t * 24.) % 2 == 0:
+					g.fx("smear", n.pos, n.vel.normalized())
+		var moved: float = n.pos.distance_to(before)
+		n.speed_now = lerpf(n.speed_now, moved / maxf(dt, .0001) if upright(n) else 0., .35)
+		n.phase += moved * 2.9
+		set_act(n)
+	for i in calls.size():
+		calls[i] -= dt
+		if calls[i] <= 0.:
+			g.call_police("SOMEBODY GOT OUT AND CALLED IT IN.")
+	calls = calls.filter(func(c): return c > 0.)
 
-# Follows the current path. Returns true on arrival.
-func walk(p: Dictionary, dt: float, spd: float) -> bool:
-	if p.path.is_empty():
-		p.speed_now = 0.
-		return p.goal == Vector2.INF or p.pos.distance_to(p.goal) < .35
-	var tgt: Vector2 = p.path[0]
-	var door: Dictionary = g.props.door_at(p.pos.lerp(tgt, .5) if p.pos.distance_to(tgt) < 1.2 else p.pos + (tgt - p.pos).normalized() * .6, .25)
-	if not door.is_empty() and not door.open:
-		if not g.props.pass_door(p, door):
-			p.path = PackedVector2Array()
-			p.speed_now = 0.
-			return false
-	if g.walk_to(p, tgt, dt, spd):
-		p.path.remove_at(0)
-		if p.path.is_empty():
-			p.goal = Vector2.INF
-			return true
+func set_act(n: Dictionary) -> void:
+	n.crouch = n.state in ["cower"] or (n.state == "fetch")
+	match n.state:
+		"hands", "cower": n.act = "hands_up"
+		"out", "dead", "tied", "stun": n.act = "down"
+		"fight": n.act = "aim" if n.seen_t < 1.2 else "walk"
+		"call": n.act = "phone" if n.what == "talking" else "walk"
+		"fetch", "order": n.act = "reach"
+		"look": n.act = "phone" if n.what == "phone" and n.speed_now < .2 else ("walk" if n.speed_now > .15 else "")
+		_: n.act = "walk" if n.speed_now > .15 else ""
+
+func smooth(n: Dictionary, dt: float) -> void:
+	var before: Vector2 = n.pos
+	n.pos = n.net_pos if n.pos.distance_to(n.net_pos) > 3. else n.pos.lerp(n.net_pos, 1. - exp(-dt * 14.))
+	n.face = lerp_angle(n.face, n.net_face, 1. - exp(-dt * 14.))
+	n.phase += n.pos.distance_to(before) * 2.9
+	n.speed_now = lerpf(n.speed_now, n.pos.distance_to(before) / maxf(dt, .0001), .3)
+
+# ---------------------------------------------------------------- getting about
+func go(n: Dictionary, to: Vector2, speed: float, dt: float) -> bool:
+	if n.pos.distance_to(to) < .35:
+		return true
+	n.repath -= dt
+	if n.path.is_empty() or n.goal.distance_to(to) > .6 or n.repath <= 0.:
+		n.goal = to
+		n.repath = 1.2 + n.seed * .05
+		n.path = g.world.path(n.pos, to, n.kind != "customer")
+		n.pi = 0
+	if n.pi >= n.path.size():
+		n.path = PackedVector2Array()
+		n.stuck += dt
+		return n.pos.distance_to(to) < 1.1
+	var q: Vector2 = n.path[n.pi]
+	if n.pos.distance_to(q) < .22:
+		n.pi += 1
+		return false
+	var dir: Vector2 = n.pos.direction_to(q)
+	for m in list:
+		if m.id != n.id and upright(m) and m.pos.distance_squared_to(n.pos) < .36:
+			dir += (n.pos - m.pos) * 1.4
+	var before: Vector2 = n.pos
+	open_up(n, dir, dt)
+	n.pos = g.world.slide(n.pos, dir.limit_length(1.) * speed * dt)
+	if n.pos.distance_to(before) < speed * dt * .25:
+		n.stuck += dt
+		if n.stuck > .5:
+			n.repath = 0.
+	else:
+		n.stuck = maxf(0., n.stuck - dt * 2.)
+	if n.state != "fight" or n.seen_t > .4:
+		n.face = lerp_angle(n.face, dir.angle(), 1. - exp(-dt * 12.))
 	return false
 
-func face_to(p: Dictionary, target: Vector2, dt: float, rate := 8.) -> void:
-	p.face = lerp_angle(p.face, (target - p.pos).angle(), minf(1., dt * rate))
-
-# ---------------------------------------------------------------- perception
-func can_see(p: Dictionary, target: Vector2, cone := true) -> bool:
-	var d: float = p.pos.distance_to(target)
-	var rng_eff: float = p.range * (.45 + .55 * g.sight.light_at(target))
-	if g.player.crouch and target == g.player.pos:
-		rng_eff *= .7
-	if d > rng_eff:
-		return false
-	if cone and d > 1.6:
-		var fov: float = p.fov * (.45 if p.distracted > 0. else 1.)
-		if absf(angle_difference(p.face, (target - p.pos).angle())) > fov / 2.:
-			return false
-	return g.sight.los(p.pos, target)
-
-# Pick the nearest visible crew member (supports 1-4 players in co-op!).
-func target_player(p: Dictionary) -> Dictionary:
-	var best: Dictionary = g.player
-	var best_d := 999.0
-	for pl in g.crew_players():
-		if pl.hidden or pl.get("downed", false):
+func open_up(n: Dictionary, dir: Vector2, dt: float) -> void:
+	for i in g.world.doors.size():
+		var d: Dictionary = g.world.doors[i]
+		if not d.locked or d.broken or d.lock in ["never", "vault", "roller"]:
 			continue
-		var d: float = p.pos.distance_to(pl.pos)
-		if d < best_d:
-			best_d = d
-			best = pl
-	return best
-
-# How quickly this person grows suspicious of pl, per second, from what they can see.
-func suspicion(p: Dictionary, pl: Dictionary) -> float:
-	var r := 0.
-	if pl.weapon in ["pistol", "shotgun"]:
-		r += 2.8 if pl.aiming else 2.0
-	elif pl.weapon == "bat":
-		r += .7 if pl.aiming else .25
-	if pl.mask:
-		r += .55
-	if pl.carry == "safe":
-		r += .75
-	elif pl.bag > 0. and p.kind in ["clerk", "tech", "broker", "guard"]:
-		r += .10
-	var staff_zone: bool = g.in_staff_zone(pl.pos)
-	if staff_zone and p.kind == "clerk" and L.SHOP.has_point(pl.pos):
-		r += .5
-	if staff_zone and p.kind in ["broker", "guard"] and L.PAWN.has_point(pl.pos):
-		r += .65
-	if L.APT.has_point(pl.pos) and p.kind == "resident":
-		r += 1.4
-	if L.KIOSK_STAFF.has_point(pl.pos) and p.kind == "tech":
-		r += .6
-	var d: float = p.pos.distance_to(pl.pos)
-	if pl.sprint and pl.speed_now > 3. and d < 5.:
-		r += .1
-	if pl.crouch and d < 6.:
-		r += .12
-	if p.kind == "clerk" and g.customer_t > 0.:
-		r *= .5
-	if p.distracted > 0.:
-		r *= .35
-	return r
-
-# Is pl pointing a weapon at this person?
-func threatened(p: Dictionary, pl: Dictionary) -> bool:
-	if pl.hidden or pl.get("downed", false) or pl.weapon not in ["pistol", "shotgun", "bat"]:
-		return false
-	var d: float = p.pos.distance_to(pl.pos)
-	var reach := 10. if pl.weapon in ["pistol", "shotgun"] else 2.8
-	if d > reach:
-		return false
-	if absf(angle_difference(pl.face, (p.pos - pl.pos).angle())) > deg_to_rad(28. if d > 3. else 44.):
-		return false
-	return g.sight.los(pl.pos, p.pos, true)
-
-func update(dt: float) -> void:
-	tick += dt
-	var perceive := tick >= .12
-	var step := tick
-	if perceive:
-		tick = 0.
-	for p in g.people:
-		if p.dead or p == g.player or p.kind in ["crew", "officer"]:
+		var q: Vector2 = (n.pos + dir * .45).clamp(d.rect.position, d.rect.end)
+		if q.distance_to(n.pos) > .55:
 			continue
-		if p.kind == "cat":
-			update_cat(p, dt)
+		if n.kind in ["cop", "swat"]:
+			n.force = n.get("force", 0.) + dt
+			if n.force > .55:
+				n.force = 0.
+				g.set_door(i, false)
+				g.sound("slam", d.rect.get_center(), 1.)
+				d.av = (1. if Vector2.from_angle(d.base).cross(dir) > 0. else -1.) * 11.
+				d.by = n.id
+		elif n.kind in STAFF or g.world.inside_of(d, n.pos):
+			g.set_door(i, false)
+			g.sound("unlock", d.rect.get_center(), .5)
+			if n.state in ["calm", "look"]:
+				g.uses.timers.append([3.5, i, "lock"])
+
+# ---------------------------------------------------------------- eyes
+func sees(n: Dictionary, p: Dictionary) -> float:
+	if p.dead or p.vent > 0.:
+		return 0.
+	var to: Vector2 = p.pos - n.pos
+	var d := to.length()
+	var sharp: bool = awake_to(n)
+	var reach: float = (16. if sharp else 11.) * lerpf(.42, 1., g.world.light_at(p.pos))
+	if p.crouch:
+		reach *= .72
+	if d > reach or (d > 1.1 and absf(angle_difference(n.face, to.angle())) > (1.7 if sharp else 1.05)):
+		return 0.
+	if not g.world.los(n.pos, p.pos, p.crouch and d > 1.7):
+		return 0.
+	return clampf(1.25 - d / reach, .3, 1.)
+
+# How wrong does this look? Per second, before distance.
+func suspicion(n: Dictionary, p: Dictionary, d: float) -> Array:
+	var v := 0.
+	var why := ""
+	if p.mask:
+		v = 2.8
+		why = "mask"
+	if g.combat.armed(p):
+		v = maxf(v, 3.4)
+		why = "gun"
+	if p.crime > 0.:
+		v = maxf(v, 2.6)
+		why = "crime"
+	if p.heavy != "" or p.drag >= 0:
+		v = maxf(v, 2.6)
+		why = "heavy"
+	if v == 0.:
+		var r: Dictionary = g.world.room_at(p.pos)
+		if not r.is_empty() and r.staff and n.kind in STAFF:
+			if not p.uniform:
+				v = .95
+				why = "trespass"
+			elif d < 1.5:
+				v = .3
+				why = "trespass"
+		elif p.crouch and not r.is_empty():
+			v = .1
+			why = "odd"
+	return [v, why]
+
+func notice(n: Dictionary, dt: float) -> void:
+	if n.state in ["hands", "cower", "flee", "call", "fetch", "order", "startle"]:
+		return
+	var top := 0.
+	var why := ""
+	var who: Dictionary = {}
+	for p in g.players:
+		var s := sees(n, p)
+		if s <= 0.:
 			continue
-		p.bubble_t = maxf(0., p.bubble_t - dt)
-		p.distracted = maxf(0., p.distracted - dt)
-		if p.state == "down":
-			update_down(p, dt)
+		var d: float = n.pos.distance_to(p.pos)
+		if n.state == "fight":
+			if who.is_empty() or d < n.pos.distance_to(who.pos):
+				who = p
 			continue
-		if perceive and not p.hidden:
-			perceive_player(p, step)
-		behave(p, dt)
-	update_delivery(dt)
-	if perceive:
-		update_cameras()
-
-func perceive_player(p: Dictionary, dt: float) -> void:
-	var pl: Dictionary = target_player(p)
-	if pl.hidden or pl.get("downed", false):
-		p.sees = false
+		var sp := suspicion(n, p, d)
+		if sp[0] * s > top:
+			top = sp[0] * s
+			why = sp[1]
+			who = p
+	if n.state == "fight":
+		if not who.is_empty():
+			n.threat = who.slot
+			n.last = who.pos
+			n.seen_t = 0.
+			intel = who.pos
 		return
-	var see := can_see(p, pl.pos)
-	p.sees = see
-	p.target_pl = pl
-	if see:
-		p.last_seen = pl.pos
-		p.seen_t += dt
-		if threatened(p, pl):
-			p.threat_t = 0.
-			if p.kind == "guard":
-				if not p.alarm:
-					alarm(p, 3, true)
-				p.state = "fight"
-				return
-			if p.state != "comply":
-				if not p.alarm:
-					alarm(p, 2, true)
-				comply(p)
-			return
-		var rate := suspicion(p, pl)
-		if rate > 0.:
-			p.aware = minf(p.aware + rate * dt, 1.2)
-			if p.aware >= 1. and not p.alarm:
-				alarm(p, 2 if rate > .6 else 1, true)
-		elif not p.alarm:
-			p.aware = maxf(0., p.aware - .06 * dt)
-	elif not p.alarm:
-		p.aware = maxf(0., p.aware - .1 * dt)
-	p.threat_t += dt
-
-# The player did something criminal at pos. Anyone who sees it becomes alarmed, and remembers
-# the player (or their getaway car) only if actually in view.
-func witness(pos: Vector2, severity: int) -> void:
-	for p in g.people:
-		if p.dead or p.hidden or p.kind in ["crew", "cat", "officer"] or p.state == "down":
-			continue
-		var close: bool = p.pos.distance_to(pos) < 3.5
-		if not (can_see(p, pos, not close) or (close and g.sight.los(p.pos, pos))):
-			continue
-		var saw_player: bool = false
-		var car_only: bool = false
-		if g.driving:
-			car_only = can_see(p, g.player_car().pos, false)
-		else:
-			saw_player = can_see(p, g.player.pos, false) and not g.player.hidden
-		if not p.alarm:
-			alarm(p, severity, saw_player)
-			if car_only and p.mem == null:
-				p.mem = {"outfit": -1, "face": false, "mask": false, "car": g.player_car().id}
-		elif p.mem == null:
-			if saw_player:
-				p.mem = g.describe()
-			elif car_only:
-				p.mem = {"outfit": -1, "face": false, "mask": false, "car": g.player_car().id}
-
-func hear(pos: Vector2, radius: float, kind: String) -> void:
-	for p in g.people:
-		if p.dead or p.hidden or p.kind in ["crew", "cat", "officer"] or p.state == "down":
-			continue
-		var d: float = p.pos.distance_to(pos)
-		var r := radius if g.sight.los(p.pos, pos, true) else radius * .5
-		if d > r:
-			continue
-		if kind == "gunshot":
-			var saw: bool = can_see(p, g.player.pos, false)
-			if not p.alarm:
-				alarm(p, 3, saw)
-				if p.state not in ["comply", "call"] and p.kind != "clerk":
-					p.state = "flee"
-					start_flee(p)
-			continue
-		if p.alarm:
-			continue
-		p.aware = maxf(p.aware, .45 if kind != "step" else p.aware + .15)
-		p.invest = pos
-		if p.kind in ["clerk", "tech", "driver"] and kind != "step" and p.state in ["", "routine"]:
-			p.state = "investigate"
-			p.routine_t = 0.
-			say(p, "WHAT WAS THAT?")
-			go(p, pos)
-		elif p.state == "":
-			p.state = "look"
-			p.routine_t = 0.
-
-func alarm(p: Dictionary, severity: int, saw_player: bool) -> void:
-	p.alarm = true
-	p.alarm_t = 0.
-	p.aware = 1.
-	p.severity = severity
-	if saw_player:
-		p.mem = g.describe()
-	p.paying = false
-	p.plan = []
-	p.act = ""
-	if p.kind in ["clerk", "broker"]:
-		p.state = "alarmed"
-		say(p, "WHOA!")
-		return
-	if p.kind == "guard":
-		p.state = "fight"
-		say(p, "SECURITY! FREEZE!")
-		report(p)
-		return
-	match p.react:
-		"flee":
-			p.state = "flee"
-			say(p, "AAH!")
-			start_flee(p)
-		"call":
-			p.state = "call"
-			p.call_t = 0.
-			say(p, "I'M CALLING THE COPS!")
-		_:
-			p.state = "hide"
-			p.hide_t = 0.
-			say(p, "DON'T HURT ME!")
-
-func comply(p: Dictionary) -> void:
-	p.state = "comply"
-	p.act = "hands_up"
-	p.path = PackedVector2Array()
-	p.plan = []
-	p.speed_now = 0.
-	say(p, ["OK OK!", "DON'T SHOOT!", "TAKE IT!"][rng.randi() % 3])
-
-func start_flee(p: Dictionary) -> void:
-	p.act = ""
-	p.crouch = false
-	var exits := [Vector2(-13.6, 15.2), Vector2(45.6, 15.2), Vector2(-13.6, 23.5), Vector2(45.6, 23.5)]
-	if p.pos.y < 2.:
-		exits = [Vector2(-13.6, .55), Vector2(45.6, .55)]
-	var best: Vector2 = exits[0]
-	var score := -INF
-	for e in exits:
-		var s: float = e.distance_to(g.player.pos) - e.distance_to(p.pos) * .6
-		if s > score:
-			score = s
-			best = e
-	go(p, best)
-
-func report(p: Dictionary) -> void:
-	if p.reported:
-		return
-	p.reported = true
-	var where: Vector2 = p.last_seen if p.last_seen != Vector2.INF else p.pos
-	g.police.report(where, p.get("severity", 1), p.mem, p)
-
-# ---------------------------------------------------------------- behaviour
-func behave(p: Dictionary, dt: float) -> void:
-	p.alarm_t += dt
-	match p.state:
-		"comply":
-			p.speed_now = 0.
-			p.act = "hands_up"
-			p.crouch = p.kind == "clerk" and false
-			if p.sees:
-				face_to(p, g.player.pos, dt)
-			if p.threat_t > 3.:
-				after_comply(p)
-			return
-		"flee":
-			if walk(p, dt, 4.3):
-				if not p.reported and (p.mem != null or p.get("severity", 1) >= 2):
-					report(p)
-				p.dead = true
-			elif not p.reported and not p.sees and p.alarm_t > 4. and p.pos.distance_to(g.player.pos) > 9. and rng.randf() < dt * .4:
-				p.state = "call"
-				p.call_t = 0.
-			return
-		"call":
-			p.speed_now = 0.
-			p.act = "phone"
-			if g.props.is_jammed(p.pos):
-				if p.bubble_t <= 0.:
-					say(p, "NO SIGNAL?!", 1.8)
-				return
-			p.call_t += dt
-			if p.bubble_t <= 0.:
-				say(p, "POLICE? ...", 1.5)
-			if p.call_t > 4.5:
-				report(p)
-				p.act = ""
-				p.state = "flee"
-				start_flee(p)
-			return
-		"hide":
-			p.speed_now = 0.
-			p.crouch = true
-			p.act = "hands_up"
-			p.hide_t += dt
-			if p.hide_t > 14. and not p.sees:
-				p.crouch = false
-				p.state = "flee"
-				start_flee(p)
-			return
-		"evacuate":
-			if walk(p, dt, 2.6):
-				p.speed_now = 0.
-				face_to(p, Vector2(10., 10.), dt, 3.)
-				p.act = "phone" if p.kind == "customer" else ""
-			if not g.fire_alarm and g.alarm_quiet > 12.:
-				p.state = ""
-				p.act = ""
-				p.path = PackedVector2Array()
-				if p.kind == "customer":
-					p.plan = [{"to": Vector2(p.pos.x, 15.2)}, {"to": Vector2(47.5 if rng.randf() < .5 else -15.5, 15.2)}, {"despawn": true}]
-			return
-		"look":
-			p.speed_now = 0.
-			if p.invest != Vector2.INF:
-				face_to(p, p.invest, dt, 6.)
-			p.routine_t += dt
-			if p.routine_t > 2.5:
-				p.state = ""
-			return
-	if p.aware >= CURIOUS and not p.alarm and p.sees and p.kind != "clerk":
-		face_to(p, g.player.pos, dt, 4.)
-		if p.aware >= SUSPICIOUS and p.bubble_t <= 0. and rng.randf() < .02:
-			say(p, ["...", "WHAT'S HE DOING?", "HM?"][rng.randi() % 3])
-	match p.kind:
-		"clerk":
-			update_clerk(p, dt)
-		"tech":
-			update_tech(p, dt)
-		"broker":
-			update_broker(p, dt)
-		"guard":
-			update_guard(p, dt)
-		"resident":
-			update_resident(p, dt)
-		"driver":
-			pass
-		_:
-			if p.aware >= CURIOUS and p.sees and not p.alarm:
-				p.speed_now = 0.
-				return
-			g.run_plan(p, dt)
-
-func after_comply(p: Dictionary) -> void:
-	p.act = ""
-	if p.kind in ["clerk", "broker"]:
-		var pwr: bool = g.power if p.kind == "clerk" else g.pawn_power
-		p.state = "alarm_button" if pwr else "call_back"
-		p.routine_t = 0.
-		return
-	p.state = "flee"
-	start_flee(p)
-
-func update_clerk(c: Dictionary, dt: float) -> void:
-	var till: Dictionary = g.props.first("till")
-	match c.state:
-		"alarmed":
-			# Shocked: freezes, then decides.
-			c.speed_now = 0.
-			c.act = "hands_up"
-			if c.sees:
-				face_to(c, g.player.pos, dt)
-			if c.alarm_t > 1.6 and not c.sees:
-				c.state = "alarm_button" if g.power else "call_back"
-				c.routine_t = 0.
-			elif c.alarm_t > 4.:
-				c.state = "alarm_button" if g.power and c.pos.distance_to(L.CLERK_AT) < 2. else "call_back"
-				c.routine_t = 0.
-			return
-		"alarm_button":
-			c.act = ""
-			c.crouch = true
-			c.speed_now = 0.
-			c.routine_t += dt
-			if c.routine_t > 1.2:
-				c.severity = maxi(c.get("severity", 1), 2)
-				report(c)
-				say(c, "...")
-				c.state = "cower"
-			return
-		"call_back":
-			c.crouch = false
-			if c.pos.distance_to(Vector2(5.4, 5.2)) > .5:
-				go(c, Vector2(5.4, 5.2))
-				walk(c, dt, 3.6)
-				return
-			c.act = "phone"
-			c.speed_now = 0.
-			c.routine_t += dt
-			if c.routine_t > 4.5:
-				report(c)
-				c.state = "cower"
-			return
-		"cower":
-			c.crouch = true
-			c.act = "hands_up" if c.sees else ""
-			c.speed_now = 0.
-			return
-		"investigate":
-			c.routine_t += dt
-			if walk(c, dt, 1.6) or c.routine_t > 12.:
-				c.speed_now = 0.
-				c.act = "torch" if not g.power else ""
-				if c.invest != Vector2.INF:
-					face_to(c, c.invest, dt, 3.)
-				if c.routine_t > 7.:
-					c.state = ""
-					c.act = ""
-					c.aware = minf(c.aware, .3)
-					c.path = PackedVector2Array()
-			return
-		"breaker":
-			# Lights went out: the clerk goes out back to the breaker and flips it.
-			c.routine_t += dt
-			var spot := Vector2(2.4, 5.3)
-			if c.pos.distance_to(spot) > .4:
-				if c.path.is_empty():
-					go(c, spot)
-				walk(c, dt, 1.7)
-				if c.routine_t > 25.:
-					c.state = ""
-				return
-			c.speed_now = 0.
-			face_to(c, Vector2(3.5, 5.3), dt)
-			c.act = "reach"
-			if c.routine_t > 2.5 and c.get("fix_t", 0.) == 0.:
-				c.fix_t = c.routine_t
-			if c.get("fix_t", 0.) > 0. and c.routine_t - c.fix_t > 1.8:
-				c.fix_t = 0.
-				c.act = ""
-				g.set_power(true)
-				say(c, "THERE.")
-				c.state = "return"
-				go(c, L.CLERK_AT)
-			return
-		"return":
-			if walk(c, dt, 1.5) or c.path.is_empty():
-				var door: Dictionary = g.props.first("door")
-				if door.open and not door.forced:
-					g.props.set_door(door, false)
-					door.locked = true
-				c.state = ""
-			return
-		"chat":
-			c.distracted = 1.
-			c.speed_now = 0.
-			c.act = "talk" if fmod(c.alarm_t + c.routine_t, 6.) < 3. else ""
-			c.act_t += dt
-			face_to(c, g.dee.pos, dt)
-			if c.pos.distance_to(L.CLERK_AT) > .3:
-				go(c, L.CLERK_AT)
-				walk(c, dt, 1.4)
-			return
-		"delivery":
-			c.routine_t += dt
-			var spot := Vector2(4.2, 4.1)
-			if c.pos.distance_to(spot) > .4:
-				if c.path.is_empty():
-					go(c, spot)
-				walk(c, dt, 1.4)
-				return
-			c.speed_now = 0.
-			face_to(c, Vector2(3., 4.1), dt)
-			var door: Dictionary = g.props.first("door")
-			if not door.open:
-				g.props.set_door(door, true)
-			if driver == null or driver.dead or driver.state == "leaving":
-				if not door.forced:
-					g.props.set_door(door, false)
-					door.locked = true
-				c.state = "return"
-				go(c, L.CLERK_AT)
-			return
-	if g.fire_alarm:
-		return
-	# Routine: serve, restock, tidy. Customers waiting or the player at the till bring the clerk over.
-	if c.act in ["hands_up", "phone", "torch", "talk"]:
-		c.act = ""
-	c.crouch = false
-	if not g.power and c.state == "" and g.power_off_t > 3.:
-		c.state = "breaker"
-		c.routine_t = 0.
-		say(c, "WHAT THE...?")
-		g.crew.notice("Clerk's heading out back to the breaker.")
-		return
-	if c.aware >= SUSPICIOUS and c.sees and g.in_staff_zone(g.player.pos):
-		go(c, g.player.pos)
-		walk(c, dt, 1.6)
-		if c.bubble_t <= 0.:
-			say(c, ["HEY! STAFF ONLY.", "YOU CAN'T BE BACK HERE.", "OUT. NOW."][rng.randi() % 3])
-		return
-	if c.aware >= CURIOUS and c.sees:
-		face_to(c, g.player.pos, dt, 4.)
-	var need: bool = g.people.any(func(q): return q.paying) or g.player.pos.distance_to(L.PAY_AT) < .9
-	if need:
-		c.plan = []
-		if g.walk_to(c, L.CLERK_AT, dt, 1.4):
-			c.speed_now = 0.
-			if c.aware < CURIOUS:
-				c.face = lerp_angle(c.face, PI / 2., minf(1., dt * 8.))
-		c.serving = c.pos.distance_to(L.CLERK_AT) < .1
-		return
-	c.serving = false
-	if c.plan.is_empty():
-		match rng.randi() % 4:
-			0, 1:
-				c.plan = [{"to": L.CLERK_AT}, {"wait": rng.randf_range(3., 6.), "face": PI / 2.}]
-			2:
-				c.plan = [{"to": Vector2(15.25, 5.)}, {"to": Vector2(14.9, 3.65)}, {"wait": rng.randf_range(2., 4.), "face": -PI / 2., "act": "reach"}, {"to": Vector2(15.25, 5.)}]
-			3:
-				c.plan = [{"to": Vector2(17.4, 6.0)}, {"to": Vector2(17.6, 3.65)}, {"wait": rng.randf_range(2., 4.), "face": -PI / 2., "act": "reach"}, {"to": Vector2(17.4, 6.)}]
-	c.spd = 1.2
-	g.run_plan(c, dt)
-
-func update_tech(t: Dictionary, dt: float) -> void:
-	t.routine_t += dt
-	var bench := Vector2(1.1, 8.5)
-	match t.state:
-		"investigate":
-			if walk(t, dt, 1.5) or t.routine_t > 10.:
-				t.speed_now = 0.
-				if t.invest != Vector2.INF:
-					face_to(t, t.invest, dt, 3.)
-				if t.routine_t > 6.:
-					t.state = "return"
-					go(t, bench)
-			return
-		"smoke":
-			# Smoke break in the alley; the kiosk door is left unlocked behind him.
-			var spot := Vector2(2.1, .45)
-			if t.pos.distance_to(spot) > .4:
-				if t.path.is_empty():
-					go(t, spot)
-				walk(t, dt, 1.2)
-				return
-			t.speed_now = 0.
-			t.act = "smoke"
-			face_to(t, Vector2(8., .3), dt, 2.)
-			if t.routine_t > 20.:
-				t.act = ""
-				t.state = "return"
-				go(t, bench)
-			return
-		"return":
-			if walk(t, dt, 1.2) or t.pos.distance_to(bench) < .4:
-				t.state = ""
-				t.routine_t = 0.
-				var door: Dictionary = g.props.objs[1]
-				if door.open and not door.forced:
-					g.props.set_door(door, false)
-				door.locked = not door.forced
-			return
-	if t.aware >= SUSPICIOUS and t.sees and L.KIOSK_STAFF.has_point(g.player.pos):
-		face_to(t, g.player.pos, dt)
-		if t.bubble_t <= 0.:
-			say(t, "WE'RE CLOSED, PAL.")
-		return
-	if t.pos.distance_to(bench) > .3:
-		g.walk_to(t, bench, dt, 1.2)
-		return
-	t.speed_now = 0.
-	t.act = "reach" if fmod(t.routine_t, 9.) < 7. else ""
-	t.face = lerp_angle(t.face, PI / 2. if t.act == "reach" else -PI / 2., minf(1., dt * 4.))
-	g.sparks = maxf(0., g.sparks - dt)
-	if t.act == "reach" and rng.randf() < dt * .7:
-		g.sparks = .25
-	if t.routine_t > t.get("break_at", 80.):
-		t.state = "smoke"
-		t.routine_t = 0.
-		t.break_at = rng.randf_range(70., 110.)
-		g.props.objs[1].locked = false
-		g.crew.notice("Kiosk guy's stepping out for a smoke.")
-		go(t, Vector2(2.1, .45))
-
-func update_down(p: Dictionary, dt: float) -> void:
-	p.speed_now = 0.
-	p.act = "down"
-	p.down_t -= dt
-	if p.down_t <= 0.:
-		p.act = ""
-		p.state = "flee"
-		p.alarm = true
-		p.react = "flee"
-		say(p, "UGH...")
-		start_flee(p)
-
-func knock_down(p: Dictionary, secs: float) -> void:
-	p.state = "down"
-	p.down_t = secs
-	p.act = "down"
-	p.path = PackedVector2Array()
-	p.plan = []
-	p.alarm = true
-	p.mem = g.describe()
-	p.crouch = false
-
-func update_cat(c: Dictionary, dt: float) -> void:
-	var pl: Dictionary = g.player
-	if not pl.hidden and c.pos.distance_to(pl.pos) < 2. and c.state != "bolt":
-		c.state = "bolt"
-		var away: Vector2 = c.pos + (c.pos - pl.pos).normalized() * 5.
-		away = Vector2(clampf(away.x, .6, 19.), clampf(away.y, -.5, 1.5))
-		c.plan = [{"to": away}]
-		c.spd = 4.5
-	if c.plan.is_empty():
-		c.state = ""
-		c.spd = .9
-		var spots := [Vector2(5., 1.), Vector2(12., 1.2), Vector2(1.5, 2.5), Vector2(2.4, 5.4), Vector2(17., .9), Vector2(19.6, 1.3), Vector2(9., .2)]
-		c.plan = [{"to": spots[rng.randi() % spots.size()]}, {"wait": rng.randf_range(2., 6.), "face": rng.randf() * TAU}]
-	g.run_plan(c, dt)
-
-func update_broker(b: Dictionary, dt: float) -> void:
-	match b.state:
-		"alarmed":
-			b.speed_now = 0.
-			b.act = "hands_up"
-			if b.alarm_t > 2.2:
-				b.state = "alarm_button" if g.pawn_power else "call"
-				b.routine_t = 0.
-			return
-		"alarm_button":
-			b.crouch = true
-			b.speed_now = 0.
-			b.routine_t += dt
-			if b.routine_t > 1.2:
-				b.severity = 3
-				report(b)
-				say(b, "SECURITY!")
-				b.state = "cower"
-			return
-		"cower":
-			b.crouch = true
-			b.act = "hands_up" if b.sees else ""
-			b.speed_now = 0.
-			return
-	b.serving = b.pos.distance_to(L.PAWN_CLERK_AT) < .4
-	if b.pos.distance_to(L.PAWN_CLERK_AT) > .3:
-		g.walk_to(b, L.PAWN_CLERK_AT, dt, 1.3)
-		return
-	b.speed_now = 0.
-	b.face = lerp_angle(b.face, PI, minf(1., dt * 6.))
-
-func update_guard(gd: Dictionary, dt: float) -> void:
-	var pl: Dictionary = gd.get("target_pl", g.player)
-	match gd.state:
-		"fight":
-			if gd.sees and not pl.hidden and not pl.get("downed", false):
-				gd.last_seen = pl.pos
-				gd.act = "aim"
-				gd.speed_now = 0.
-				face_to(gd, pl.pos, dt, 12.)
-				gd.fire_t = gd.get("fire_t", 0.) + dt
-				if gd.fire_t > 1.1:
-					gd.fire_t = 0.
-					g.npc_shoot(gd, pl.pos)
+	if top > 0.:
+		n.alert += top * dt
+		n.threat = who.slot
+		if n.alert > .35 and n.state == "calm":
+			n.turn = .8
+			n.turn_to = n.pos.angle_to_point(who.pos)
+		if n.alert >= 1.:
+			if why in ["trespass", "odd"]:
+				n.warn += 1
+				n.alert = .2
+				if n.warn < 3:
+					say(n, ["STAFF ONLY BACK HERE.", "I SAID OUT."][n.warn - 1] if why == "trespass" else "YOU ALL RIGHT DOWN THERE?", "ffd88a")
+					n.turn = 1.6
+				elif why == "trespass":
+					spook(n, who)
 			else:
-				gd.act = "torch" if not g.pawn_power else ""
-				if gd.last_seen != Vector2.INF and gd.pos.distance_to(gd.last_seen) > .6:
-					go(gd, gd.last_seen)
-					walk(gd, dt, 2.4)
-				else:
-					gd.routine_t += dt
-					if gd.routine_t > 8.:
-						gd.state = ""
-						gd.alarm = false
-						gd.act = ""
-			return
-		"investigate":
-			gd.routine_t += dt
-			if walk(gd, dt, 1.8) or gd.routine_t > 9.:
-				gd.speed_now = 0.
-				gd.act = "torch" if not g.pawn_power else ""
-				if gd.routine_t > 5.:
-					gd.state = ""
-					gd.act = ""
-			return
-	# Normal patrol around Crown Pawn showroom & office
-	gd.act = "torch" if not g.pawn_power else ""
-	if gd.plan.is_empty():
-		var pts := [Vector2(34.5, 11.8), Vector2(34.5, 7.0), Vector2(37.7, 9.6), Vector2(40.8, 12.2), Vector2(37.7, 6.8)]
-		var pick: Vector2 = pts[rng.randi() % pts.size()]
-		gd.plan = [{"to": pick}, {"wait": rng.randf_range(2.5, 5.0), "face": rng.randf() * TAU}]
-	gd.spd = 1.25
-	g.run_plan(gd, dt)
+				spook(n, who)
+	else:
+		n.alert = maxf(0., n.alert - dt * .16)
+	if n.state in ["calm", "look"]:
+		for m in list:
+			if m.state in ["dead", "out", "tied", "hands"] and m.id != n.id and m.pos.distance_to(n.pos) < 8. and absf(angle_difference(n.face, n.pos.angle_to_point(m.pos))) < 1.05 and g.world.light_at(m.pos) > .25 and g.world.los(n.pos, m.pos):
+				n.last = m.pos
+				spook(n, {})
+				return
 
-func update_resident(res: Dictionary, dt: float) -> void:
-	res.routine_t += dt
-	if res.plan.is_empty():
-		match rng.randi() % 3:
-			0, 1:
-				res.plan = [{"to": Vector2(-4.7, 10.6)}, {"wait": rng.randf_range(6., 11.), "face": PI / 2.}]
-			2:
-				res.plan = [{"to": Vector2(-2.7, 9.2)}, {"wait": rng.randf_range(2.5, 4.5), "face": 0.}]
-	res.spd = 1.05
-	g.run_plan(res, dt)
+func spook(n: Dictionary, p: Dictionary) -> void:
+	if awake_to(n) or not upright(n):
+		return
+	if not p.is_empty():
+		n.threat = p.slot
+		n.last = p.pos
+		if not p.mask:
+			p.seen_bare = true
+	g.raise_heat(1)
+	set_state(n, "startle")
+	n.alert = 1.
+	say(n, "HEY!" if n.kind in HARD else CRY[g.rng.randi() % CRY.size()], "ffb0a0")
+	g.sound("shout" if n.kind in HARD else ("scream" if g.rng.randf() < .5 else "gasp"), n.pos, .8)
+	for m in list:
+		if m.id != n.id and m.state in ["calm", "look"] and m.pos.distance_to(n.pos) < 6.5 and g.world.los(m.pos, n.pos):
+			m.alert = maxf(m.alert, .8)
+			m.last = n.last
+			if g.rng.randf() < .75:
+				m.threat = n.threat
+				set_state(m, "startle")
+				m.alert = 1.
+
+func react(n: Dictionary) -> void:
+	match n.kind:
+		"guard", "watchman", "cop", "swat":
+			set_state(n, "fight")
+			if not n.told and n.kind in ["guard", "watchman"]:
+				n.told = true
+				g.uses.timers.append([3.2, n.id, "radio"])
+		"clerk":
+			var near := INF
+			for p in g.players:
+				if not p.dead:
+					near = minf(near, p.pos.distance_to(n.pos))
+			set_state(n, "fetch" if n.gun != "" and near > 2. and g.rng.randf() < .72 else ("call" if g.rng.randf() < .6 else "cower"))
+		"broker":
+			set_state(n, "fetch")
+			if g.world.power and not n.told:
+				n.told = true
+				g.uses.timers.append([1.3, n.id, "button"])
+		_:
+			set_state(n, "flee" if g.rng.randf() < .62 else "cower")
+
+# ---------------------------------------------------------------- being pointed at
+func covering() -> void:
+	for p in g.players:
+		if p.dead or p.heavy != "" or p.w == "hands" or D.WEAPONS[p.w].get("gadget", false):
+			continue
+		var gun: bool = D.WEAPONS[p.w].has("mag")
+		if gun and not (p.ads or p.raise > 0. or p.act == "aim"):
+			continue
+		var reach := 7.5 if gun else 2.1
+		for n in list:
+			if not upright(n) or n.kind in ["cop", "swat"] or n.state in ["fight", "order"]:
+				continue
+			var to: Vector2 = n.pos - p.pos
+			var d := to.length()
+			if d > reach or absf(p.aim.angle_to(to)) > maxf(.2, atan(.55 / maxf(d, .1))) or not g.world.los(p.pos, n.pos):
+				continue
+			if n.kind in HARD and (awake_to(n) and n.state != "hands" or d > 3.6):
+				continue
+			if n.state != "hands":
+				set_state(n, "hands")
+				g.raise_heat(1)
+				n.alert = 1.
+				n.threat = p.slot
+				say(n, "OKAY, OKAY!", "ffffff")
+				g.sound("gasp", n.pos, .6)
+			n.cover = 2.4
+			n.face = lerp_angle(n.face, (-to).angle(), .4)
 
 # ---------------------------------------------------------------- cameras
-# A camera is a witness that never panics and never forgets, unless jammed, broken, or power-cut.
-func update_cameras() -> void:
-	for cam in g.props.of("camera"):
-		var pwr: bool = g.power if cam.site == "nite" else g.pawn_power
-		var rec: Dictionary = g.props.by_site("recorder", cam.site)
-		if not cam.alive or not pwr or not rec.tape or g.props.is_jammed(cam.pos):
-			cam.sees = false
+func cam_angle(o: Dictionary) -> float:
+	return o.dir + sin(g.job_t * .55 + o.pos.x) * .55
+
+func watch_cameras(dt: float) -> void:
+	if not g.world.power or g.scene != "job" or g.over != "":
+		return
+	var hot := false
+	for i in cams:
+		var o: Dictionary = g.world.objs[i]
+		if o.st == "x":
 			continue
-		cam.sees = false
-		for pl in g.crew_players():
-			if pl.hidden or pl.get("downed", false):
+		var at: Vector2 = o.pos + Vector2(.27, .3)
+		for p in g.players:
+			var to: Vector2 = p.pos - at
+			if p.dead or to.length() > 8. or absf(angle_difference(cam_angle(o), to.angle())) > .45 or not g.world.los(at, p.pos):
 				continue
-			var d: float = cam.pos.distance_to(pl.pos)
-			if d > cam.range or absf(angle_difference(cam.ang, (pl.pos - cam.pos).angle())) > cam.fov / 2.:
-				continue
-			if g.sight.los(cam.pos, pl.pos):
-				cam.sees = true
-				if pl.mask or (pl.aiming and pl.weapon != "") or pl.carry == "safe" or g.in_staff_zone(pl.pos) or g.recent_crime < 2.:
-					var desc := {"outfit": pl.outfit, "face": not pl.mask, "mask": pl.mask, "car": -1}
-					if not rec.evidence.any(func(e): return e.outfit == desc.outfit and e.face == desc.face):
-						rec.evidence.append(desc)
+			if p.mask or p.crime > 0. or g.combat.armed(p):
+				hot = true
+				if not p.mask and not g.tally.seen:
+					g.tally.seen = true
+					g.ev("toast", ["THAT CAMERA GOT YOUR FACE. WIPE THE TAPE OR PAY A LAWYER.", "ffb08a"])
+	cam_alert = cam_alert + dt if hot else maxf(0., cam_alert - dt * .5)
+	if cam_alert > .7:
+		for n in list:
+			if n.kind == "watchman" and n.state in ["calm"] and n.pos.distance_to(n.home) < 1.5:
+				say(n, "I SEE YOU.", "ffb0a0")
+				n.last = g.players[0].pos
+				spook(n, {})
 
-# ---------------------------------------------------------------- deliveries
-# Every few minutes a van stops in the alley. The driver knocks, the clerk opens the back door and
-# boxes go in: an open door and a witness out back.
-func update_delivery(dt: float) -> void:
-	if van == null:
-		delivery_t -= dt
-		if delivery_t <= 0. and g.clerk.state == "" and not g.clerk.alarm:
-			delivery_t = rng.randf_range(150., 210.)
-			van = V.make("van", Vector2(48., L.ALLEY_Y), PI, Color("d8d4c8"))
-			van.ai = "scripted"
-			van.phase = "in"
-			van.lights = true
-			van.label = "FRESH"
-			g.cars.append(van)
-			g.crew.notice("Delivery van coming down the alley.")
+# ---------------------------------------------------------------- ears
+func hear(pos: Vector2, radius: float, kind: String, who: int) -> void:
+	for n in list:
+		if not upright(n):
+			continue
+		var d: float = n.pos.distance_to(pos)
+		if d > radius:
+			continue
+		if d > radius * .62 and not g.world.los(n.pos, pos, false, true):
+			continue
+		if n.state == "fight":
+			if n.seen_t > 1. and kind != "step":
+				n.last = pos
+				intel = pos
+			continue
+		if n.state not in ["calm", "look"]:
+			continue
+		match kind:
+			"shot", "blast", "crash":
+				n.last = pos
+				spook(n, {})
+			"glass":
+				n.last = pos
+				if d < radius * .55:
+					spook(n, {})
+				else:
+					curious(n, pos)
+			"step":
+				var seen := false
+				if who >= 0:
+					var p: Dictionary = g.by_slot(who)
+					seen = not p.is_empty() and sees(n, p) > 0.
+				if not seen and radius > 3. and (n.kind in STAFF):
+					n.turn = 1.3
+					n.turn_to = n.pos.angle_to_point(pos)
+			_:
+				var seen_him := false
+				if who >= 0:
+					var p: Dictionary = g.by_slot(who)
+					seen_him = not p.is_empty() and sees(n, p) > 0.
+				if not seen_him:
+					curious(n, pos)
+
+func curious(n: Dictionary, pos: Vector2) -> void:
+	if n.kind == "customer":
+		n.turn = 1.5
+		n.turn_to = n.pos.angle_to_point(pos)
 		return
-	match van.phase:
-		"in":
-			van.speed = move_toward(van.speed, 4. if van.pos.x > 9. else 1.2, 3. * dt)
-			van.pos.x -= van.speed * dt
-			van.brake = van.pos.x < 9.
-			if van.pos.x <= 6.8:
-				van.phase = "parked"
-				van.speed = 0.
-				van.brake = false
-				driver = setup(P.make(P.look("4a6a8a", "2a1c18", "c48a62", {"cap": Color("d8d4c8")}), Vector2(6.8, 1.55)))
-				driver.kind = "driver"
-				driver.state = "routine"
-				driver.react = "flee"
-				driver.spd = 1.3
-				driver.trips = 0
-				g.people.append(driver)
-		"parked":
-			if driver == null or driver.dead:
-				van.phase = "out"
-				return
-			if driver.alarm and driver.state != "routine":
-				pass
+	if n.kind == "watchman" and g.rng.randf() < .5:
+		return
+	if n.state != "look" or n.goal.distance_to(pos) > 1.5:
+		if n.state == "calm":
+			say(n, ["WHAT WAS THAT?", "HELLO?", "HUH?"][g.rng.randi() % 3], "ffe9a8")
+		set_state(n, "look")
+		n.what = ""
+		n.look_at = pos
+		n.wait = 3.
+
+func answer_phone(pos: Vector2) -> void:
+	var best := {}
+	for n in list:
+		if n.kind in ["clerk", "broker"] and n.state in ["calm", "look"]:
+			best = n
+	if not best.is_empty():
+		set_state(best, "look")
+		best.what = "phone"
+		best.look_at = pos
+		best.wait = 11.
+		say(best, "PHONE. ONE SECOND.", "ffe9a8")
+
+func lights_went_out() -> void:
+	var sent := false
+	for n in list:
+		if n.state != "calm":
+			continue
+		if n.kind in ["guard", "stocker", "clerk"] and not sent:
+			for o in g.world.objs:
+				if o.base == "breaker":
+					sent = true
+					set_state(n, "look")
+					n.what = "breaker"
+					n.look_at = g.world.ocentre(o) + Vector2(0, .7)
+					n.wait = 6.
+					say(n, "NOT AGAIN. I'LL GET THE BREAKER.", "ffe9a8")
+		elif n.kind == "customer":
+			say(n, "WHO TURNED OUT THE LIGHTS?", "ffe9a8")
+
+func evacuate() -> void:
+	for n in list:
+		if n.state in ["calm", "look", "leave"]:
+			set_state(n, "evac")
+			n.wait = g.rng.randf_range(.3, 2.)
+	say(gatekeeper() if not gatekeeper().is_empty() else list[0], "EVERYBODY OUT!", "ffd88a")
+	g.call_police("FIRE DEPARTMENT IS ON THE WAY.", 60.)
+
+func door_slam(id: int, dir: Vector2) -> void:
+	var n := by_id(id)
+	if not n.is_empty() and upright(n):
+		g.sound("slam", n.pos, 1.)
+		hurt(n, 0., dir, 6., {}, "door")
+
+# ---------------------------------------------------------------- what they do
+func think(n: Dictionary, dt: float) -> void:
+	match n.state:
+		"calm": routine(n, dt)
+		"leave":
+			if go(n, mark("leave", n.id), 1.5, dt) or n.stuck > 4.:
+				set_state(n, "gone")
+		"look":
+			if n.stuck > 2. or go(n, n.look_at, 1.9, dt):
+				n.wait -= dt
+				if n.what != "phone":
+					n.face += sin(n.t * 2.2) * dt * 1.8
+				if n.wait <= 0.:
+					if n.what == "breaker" and not g.world.power:
+						say(n, "SOMEBODY'S CUT IT.", "ffb0a0")
+						n.last = n.pos
+						spook(n, {})
+					else:
+						set_state(n, "calm")
+						n.alert = minf(n.alert, .4)
+		"startle":
+			if n.threat >= 0:
+				n.face = lerp_angle(n.face, n.pos.angle_to_point(n.last), 1. - exp(-dt * 14.))
+			if n.t > (.42 if n.kind in HARD else .6) + fmod(n.seed, .3):
+				react(n)
+		"hands":
+			if n.cover <= 0.:
+				react(n)
+		"cower":
+			if n.t > 10. + fmod(n.seed * 9., 5.):
+				var near: bool = g.players.any(func(p): return not p.dead and p.pos.distance_to(n.pos) < 6.)
+				if near:
+					n.t = 6.
+				else:
+					set_state(n, "flee")
+		"flee":
+			if go(n, mark("leave", n.id), 4.3, dt) or not Rect2(Vector2(1, 1), g.world.size - Vector2(2, 2)).has_point(n.pos):
+				set_state(n, "gone")
+				calls.append(4.)
+				g.raise_heat(1)
+			elif n.stuck > 1.6:
+				set_state(n, "cower")
+		"evac":
+			n.wait -= dt
+			if n.wait <= 0. and (go(n, mark("leave", n.id), 2.7, dt) or n.stuck > 6.):
+				set_state(n, "gone")
+		"fetch":
+			if n.t > 1.25:
+				set_state(n, "fight")
+				g.sound("cock", n.pos, 1.)
+				say(n, "GET OUT OF MY STORE!", "ff9a8a")
+		"call":
+			var ph: Vector2 = mark("phone", 0)
+			if n.what == "talking":
+				if n.t > 3.:
+					n.what = ""
+					g.call_police("THE CLERK CALLED 911.")
+					set_state(n, "cower")
+			elif go(n, ph, 4., dt):
+				set_state(n, "call")
+				n.what = "talking"
+				say(n, "POLICE? YES, RIGHT NOW!", "ffb0a0")
+			elif n.stuck > 2.:
+				set_state(n, "cower")
+		"order":
+			if go(n, n.look_at + Vector2(0, -.2), 2.6, dt) or n.pos.distance_to(n.look_at) < 1.3 or n.stuck > 1.2:
+				n.wait -= dt
+				if n.wait <= 0.:
+					var o: Dictionary = g.world.objs[n.oi]
+					if o.st == "":
+						g.combat.spill(n.oi, Vector2(0, 2.))
+						g.set_obj(n.oi, "till_open", "open")
+						g.sound("till", g.world.ocentre(o), 1.)
+						g.way("till_open")
+					set_state(n, "hands")
+					n.cover = 3.5
+		"stun":
+			if n.t > 2.6:
+				set_state(n, "calm")
+				spook(n, {})
+		"fight": fight(n, dt)
+
+func order(n: Dictionary, _what: String, pos: Vector2, i: int) -> void:
+	set_state(n, "order")
+	n.look_at = pos
+	n.oi = i
+	n.wait = .5
+
+func mark(k: String, i: int) -> Vector2:
+	var a: Array = g.world.marks.get(k, [[1, 1]])
+	var m: Array = a[i % a.size()]
+	return Vector2(m[0], m[1])
+
+func routine(n: Dictionary, dt: float) -> void:
+	if n.turn > 0.:
+		n.turn -= dt
+		n.face = lerp_angle(n.face, n.get("turn_to", n.face), 1. - exp(-dt * 7.))
+		return
+	match n.kind:
+		"clerk", "broker", "watchman":
+			if n.pos.distance_to(n.home) > .4:
+				go(n, n.home, 1.5, dt)
 			else:
-				drive_driver(dt)
-		"out":
-			van.speed = move_toward(van.speed, 5., 2. * dt)
-			van.pos.x += van.speed * dt
-			van.ang = 0.
-			if van.pos.x > 49.:
-				van.gone = true
-				van = null
-				driver = null
+				n.face = lerp_angle(n.face, n.home_face + sin(n.t * .5 + n.seed) * .5, 1. - exp(-dt * 4.))
+		_:
+			var key: String = {"guard": "beat", "stocker": "staff", "jeweller": "staff"}.get(n.kind, "browse")
+			if go(n, mark(key, n.step_i), 1.25 if n.kind != "guard" else 1.45, dt) or n.stuck > 2.5:
+				n.wait -= dt
+				n.face += sin(n.t * 1.3 + n.seed * 5.) * dt * .8
+				if n.wait <= 0.:
+					n.stuck = 0.
+					n.wait = g.rng.randf_range(1.8, 5.5) if n.kind != "guard" else g.rng.randf_range(.5, 1.6)
+					n.step_i += 1 if n.kind in ["guard", "stocker", "jeweller"] else g.rng.randi_range(1, 5)
+					n.path = PackedVector2Array()
 
-func drive_driver(dt: float) -> void:
-	var d: Dictionary = driver
-	if d.state != "routine":
-		if d.state == "flee" or d.state == "call":
-			van.phase = "out"
-		return
-	var door: Dictionary = g.props.first("door")
-	var knock := Vector2(2.45, 4.05)
-	var inside := Vector2(4.4, 3.95)
-	var trips: int = d.trips
-	if trips >= 3:
-		if walk(d, dt, 1.4) or d.pos.distance_to(Vector2(6.8, 1.55)) < .5:
-			d.dead = true
-			van.phase = "out"
-			d.state = "leaving"
-		elif d.path.is_empty():
-			go(d, Vector2(6.8, 1.55))
-		return
-	if not door.open:
-		if d.pos.distance_to(knock) > .3:
-			if d.path.is_empty():
-				go(d, knock)
-			walk(d, dt, 1.3)
-			return
-		d.speed_now = 0.
-		face_to(d, Vector2(3., 4.05), dt)
-		if g.clerk.state == "" or g.clerk.state == "delivery":
-			if g.clerk.state == "":
-				g.clerk.state = "delivery"
-				g.clerk.routine_t = 0.
-				say(d, "DELIVERY!")
-		elif door.forced or not door.locked:
-			g.props.set_door(door, true)
-		return
-	# Door open: carry a box in, come back for the next.
-	var carrying: bool = d.act == "carry"
-	var tgt := inside if carrying else Vector2(6.8, 1.55)
-	if d.path.is_empty() or d.goal.distance_to(tgt) > .3:
-		go(d, tgt)
-	if walk(d, dt, 1.2):
-		if carrying:
-			d.act = ""
-			d.trips += 1
+func fight(n: Dictionary, dt: float) -> void:
+	var p: Dictionary = g.by_slot(n.threat)
+	var vis: bool = not p.is_empty() and not p.dead and n.seen_t < .25
+	var gun: Dictionary = D.NPC_GUNS.get(n.gun, D.NPC_GUNS.pistol)
+	if vis:
+		var to: Vector2 = p.pos - n.pos
+		var d := to.length()
+		n.face = lerp_angle(n.face, to.angle(), 1. - exp(-dt * 11.))
+		n.aim_t += dt
+		if d > (5. if n.gun == "shotgun" else 7.5):
+			go(n, p.pos, 2.5, dt)
 		else:
-			d.act = "carry"
+			if fmod(n.t + n.seed, 1.7) < dt:
+				n.strafe = -n.strafe
+			var side: Vector2 = to.normalized().orthogonal() * n.strafe * (1.2 if n.kind != "clerk" else .3)
+			if d < 2.6:
+				side -= to.normalized() * 1.8
+			n.pos = g.world.slide(n.pos, side * dt)
+		var wind := .62 if n.kind != "swat" else .48
+		if n.aim_t > wind and n.cd <= 0. and absf(angle_difference(n.face, to.angle())) < .25:
+			if n.burst <= 0:
+				n.burst = gun.burst
+			var lead: Vector2 = p.pos + p.vel * clampf(d / gun.speed, 0., .4) * .55 if p.slot == g.me else p.pos
+			for k in gun.pellets:
+				var a: float = n.pos.angle_to_point(lead) + deg_to_rad(gun.spread) * g.rng.randf_range(-1., 1.) * (1. + minf(p.speed_now * .12, .6))
+				g.ev("eshot", [n.pos, Vector2.from_angle(a) * gun.speed * g.rng.randf_range(.94, 1.04), gun.snd if k == 0 else ""])
+			hear(n.pos, 24., "shot", -1)
+			g.combat.disturb(.25)
+			n.burst -= 1
+			n.cd = gun.cd if n.burst > 0 else gun.rest + g.rng.randf_range(0., .4)
+		return
+	n.aim_t = maxf(0., n.aim_t - dt * 1.5)
+	n.burst = 0
+	if n.kind == "clerk" and n.home.distance_to(n.last) > 7.:
+		go(n, n.home, 2., dt)
+		return
+	var to_pos: Vector2 = n.last if n.kind not in ["cop", "swat"] or n.seen_t < 6. else intel + Vector2.from_angle(n.seed * 5. + floorf(n.t / 5.)) * (1.2 + fmod(n.seed * 3., 2.2))
+	if go(n, to_pos, 2.9 if n.seen_t < 9. else 2.1, dt) or n.stuck > 2.:
+		n.face += sin(n.t * 2.4 + n.seed) * dt * 2.6
+		n.stuck = 0.
+		if n.kind in ["cop", "swat"] and n.t > 3. and n.seen_t > 5. and g.rng.randf() < dt * .5:
+			# sweep the rooms rather than stand about
+			var r: Dictionary = g.world.rooms[g.rng.randi() % g.world.rooms.size()]
+			intel = r.rect.get_center() if g.rng.randf() < .6 else g.players[g.rng.randi() % g.players.size()].pos
+			n.seen_t = 7.
+
+# ---------------------------------------------------------------- getting hurt
+func hurt(n: Dictionary, dmg: float, dir: Vector2, push: float, p: Dictionary, kind: String) -> void:
+	if n.state == "gone":
+		return
+	n.vel = (n.vel + dir * push).limit_length(15.)
+	if n.state == "dead":
+		g.fx("blood", n.pos, dir, 2)
+		return
+	var unaware := not awake_to(n)
+	var tough: bool = n.kind in ["cop", "swat"]
+	if not p.is_empty():
+		n.threat = p.slot
+		n.last = p.pos
+	match kind:
+		"shove":
+			g.sound("punch", n.pos, .8)
+			if not upright(n):
+				return
+			if unaware and absf(angle_difference(n.face, dir.angle())) < 1.1:
+				knock_out(n)
+				g.sound("bodyfall", n.pos, .4)
+				if n.kind in HARD or n.kind in ["clerk", "broker"]:
+					g.ev("toast", ["OUT COLD. NOBODY HEARD.", "8fe08a"])
+			else:
+				stun(n)
+		"bat":
+			g.sound("crunch", n.pos, .9)
+			g.fx("blood", n.pos, dir, 4)
+			if tough and n.hp > 1.:
+				n.hp -= 1.
+				stun(n)
+			else:
+				knock_out(n)
+		"thrown", "door":
+			g.sound("hit1", n.pos, .9)
+			stun(n)
+		_:
+			g.sound("hit%d" % g.rng.randi_range(0, 2), n.pos, .9)
+			g.fx("blood", n.pos, dir, 4 + int(dmg * 3.))
+			n.hp -= dmg
+			if n.hp <= 0.:
+				die(n, dir, kind)
+			elif unaware or n.state == "startle":
+				spook(n, p)
+				if n.kind in HARD:
+					set_state(n, "fight")
+			elif not (n.kind in HARD) and n.state != "fight":
+				set_state(n, "cower")
+
+func stun(n: Dictionary) -> void:
+	if n.state in ["out", "tied"]:
+		return
+	if n.state == "stun":
+		knock_out(n)
+		return
+	disarm(n)
+	set_state(n, "stun")
+	g.sound("bodyfall", n.pos, .7)
+	g.raise_heat(1)
+
+func knock_out(n: Dictionary) -> void:
+	if n.state in ["out", "tied"]:
+		return
+	g.tally.down += 1
+	disarm(n)
+	set_state(n, "out")
+	drop_keys(n)
+
+func die(n: Dictionary, dir: Vector2, kind: String) -> void:
+	g.tally.kills += 1
+	if not (n.kind in HARD) and n.state != "fight":
+		g.tally.civ += 1
+	disarm(n)
+	set_state(n, "dead")
+	n.bleed = .6
+	drop_keys(n)
+	g.sound("bodyfall", n.pos, .9)
+	g.fx("pool", n.pos, dir, 1)
+	if n.kind in ["cop", "swat"]:
+		g.add_item("ammo", n.pos, 0.)
+	if kind == "car":
+		g.fx("blood", n.pos, dir, 14)
+
+func disarm(n: Dictionary) -> void:
+	if n.gun != "" and (n.state == "fight" or n.kind in HARD):
+		g.drop_weapon(D.NPC_GUNS[n.gun].drop, n.pos + Vector2(g.rng.randf_range(-.4, .4), .3), maxi(3, int(D.WEAPONS[D.NPC_GUNS[n.gun].drop].mag) / 2))
+		if n.kind in HARD or n.kind in ["clerk", "broker"]:
+			n.gun = ""
+
+func drop_keys(n: Dictionary) -> void:
+	if n.keys != "":
+		g.add_item("key", n.pos, 0., Vector2(g.rng.randf_range(-1., 1.), 1.2), n.keys)
+		n.keys = ""
+
+# ---------------------------------------------------------------- police
+func send_wave(w: int) -> void:
+	var alive := list.filter(func(n): return n.kind in ["cop", "swat"] and upright(n)).size()
+	var count := mini(2 + int(w / 2.), 8 - alive)
+	if g.net.is_coop():
+		count += g.players.size() - 1
+	if count <= 0:
+		return
+	var side := w % 2
+	g.ev("cruiser", [w, side, w <= 2, count])
+	g.ev("toast", ["POLICE. %s SIDE." % ["RIGHT", "LEFT"][side], "ff7a7a"])
+
+func add_cruiser(w: int, side: int, parks: bool, count: int) -> void:
+	var m: Array = g.world.marks.cops
+	var s: Array = g.world.marks.copstop
+	var left := side == 1
+	var from: Array = m[0] if left else m[1]
+	var to: Array = s[0] if left else s[1]
+	if not parks:
+		# the road is full by now: later waves come in on foot from the edge
+		if not g.net.is_client():
+			spawn_cops(Vector2(1.2 if left else g.world.size.x - 1.2, from[1] + .4), count, w)
+		return
+	cruisers.append({"pos": Vector2(from[0] - (3. if left else -2.), to[1]), "to": Vector2(to[0], to[1]), "flip": not left, "v": 13., "count": count, "wave": w, "done": false})
+
+func move_cruiser(c: Dictionary, dt: float) -> void:
+	if c.done:
+		return
+	var left: float = absf(c.to.x - c.pos.x)
+	c.v = minf(c.v, maxf(1.5, sqrt(left * 2. * 13.)))
+	var dx: float = minf(left, c.v * dt) * signf(c.to.x - c.pos.x)
+	c.pos.x += dx
+	var p: Dictionary = g.local()
+	if c.v > 4. and Rect2(c.pos, Vector2(4.7, 1.9)).has_point(p.pos):
+		g.hurt_me(2, Vector2(signf(dx), 0))
+	if left < .05:
+		c.done = true
+		g.snd("skid", c.pos, .6)
+		if not g.net.is_client():
+			g.ev("addobj", ["cruiser", c.to, 1 if c.flip else 0])
+			spawn_cops(c.to + Vector2(2.3, 0), c.count, c.wave)
+
+func spawn_cops(at: Vector2, count: int, w: int) -> void:
+	for k in count:
+		var kind := "swat" if w >= 4 and k % 2 == 0 else "cop"
+		var gun := "pistol"
+		if kind == "swat":
+			gun = "smg"
+		elif w >= 2 and k == 0:
+			gun = "shotgun"
+		var pos: Vector2 = at + Vector2((k - (count - 1) * .5) * .9, -.55)
+		ids += 1
+		g.ev("cop", [ids, kind, g.world.push_out(pos), gun])
+		ids -= 1 if by_id(ids).is_empty() else 0
+
+func add_cop(id: int, kind: String, pos: Vector2, gun: String) -> void:
+	cop_log.append([id, kind, pos, gun])
+	ids = id - 1
+	var n := add(kind, pos, -PI / 2., gun, "")
+	set_state(n, "fight")
+	n.last = intel
+	n.seen_t = 1.
+
+# ---------------------------------------------------------------- co-op
+func pack() -> Array:
+	return list.map(func(n): return [n.id, n.pos, n.face, n.act, n.state, int(n.crouch), n.gun, snappedf(n.aim_t, .05), snappedf(n.alert, .1), n.keys])
+
+func unpack(a: Array) -> void:
+	for e in a:
+		var n := by_id(int(e[0]))
+		if n.is_empty():
+			continue
+		n.net_pos = e[1]
+		n.net_face = e[2]
+		n.act = e[3]
+		n.state = e[4]
+		n.crouch = e[5] == 1
+		n.gun = e[6]
+		n.aim_t = e[7]
+		n.alert = e[8]
+		n.keys = e[9]
+		n.seen_t = 0. if n.act == "aim" else 9.

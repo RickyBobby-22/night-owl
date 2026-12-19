@@ -1,65 +1,63 @@
 # Night Owl
 
-**Night Owl** is a 1–4 player co-op top-down pixel-art heist sandbox built in Godot 4.7 with **Steam Spacewar (AppID 480)** P2P multiplayer and direct LAN/IP co-op.
+A co-op heist game for one to four players. Pick a job at the hideout map, rob it your way, get back to the car.
 
-![Night Owl Storefront](shots/05_nite_owl_hero.png)
+![Nite Owl](docs/nite.png)
 
-## Quick Start (Windows)
+## Download and play (Windows)
 
-### Option 1: Auto-Updating Launcher (Recommended)
-1. Download `NightOwlLauncher.exe` from the [Latest Release](https://github.com/RickyBobby-22/night-owl/releases/latest).
-2. Place it in any folder (e.g. `C:\Games\NightOwl\`) and run it.
-3. The launcher verifies the latest release's SHA-256 digest against `manifest.json` and `SHA256SUMS.txt`, extracts safely into `app\`, and launches `NightOwl.exe`.
-4. Future launches automatically pull verified updates without touching your saves.
+1. Get `NightOwlLauncher.exe` from the [latest release](https://github.com/RickyBobby-22/night-owl/releases/latest) and put it in its own folder.
+2. Run it. It downloads the game, checks the download and starts it. It looks for an update each time.
 
-### Option 2: Portable Zip
-1. Download `NightOwl-win64.zip` and `SHA256SUMS.txt` from the [Latest Release](https://github.com/RickyBobby-22/night-owl/releases/latest).
-2. Verify the checksum: `certutil -hashfile NightOwl-win64.zip SHA256`.
-3. Extract and run `NightOwl.exe` (keep `NightOwl.pck`, `steam_api64.dll`, and `steam_appid.txt` in the same folder).
-
-## Co-op Multiplayer (1–4 Players)
-
-- **Steam Spacewar (AppID 480):** Have Steam running in the background. Press `ESC` -> **Host Steam Co-op** to create a lobby (lobby code is copied to your clipboard automatically, or invite Steam friends from the in-game Phone -> Crew tab). Friends click **Join Steam Lobby**.
-- **Direct LAN / IP (`:7777`):** Works without Steam over LAN, ZeroTier, or Tailscale. Press `ESC` -> **Host Direct LAN/IP** or **Join Direct IP**.
-- **Solo:** Play solo anytime with **Dee**, your AI lookout & getaway driver. When a real friend joins, Dee steps aside seamlessly.
-
-## The Block (5 Enterable Locations)
-
-1. **Crew Safehouse Garage (West):** Bank haul mid-session at the Stash Locker, change outfits at the Wardrobe, buy permanent upgrades at the Gear Workbench, or take the Cargo Van.
-2. **Apt 2B:** Quiet residential burglary (resident watching TV, painting, laptop, jewellery box, cash stash, smashable front window & locked alley door).
-3. **Quick-Fix Repair Kiosk:** Cash box, electronics, and a receipt containing the Nite Owl safe keypad code; tech takes smoke breaks in the yard.
-4. **Nite Owl Convenience Store & Street ATM:** Cash register, 5 backlit coolers, backroom safe, 2 CCTV cameras + tape recorder, exterior breaker panel, delivery van routine, and ram-able street ATM.
-5. **Crown Pawn & Jewels (East):** 4 locked glass jewellery display cases (pick quietly for full value or smash loud), armored counter, patrolling armed security guard, back office vault safe, block blueprints, 2 cameras + recorder, and independent exterior breaker.
-
-![Crown Pawn & Parking Lot](shots/02_crown_pawn.png)
-![Garage, Apt 2B & Kiosk](shots/03_garage_and_apt2b.png)
-![Shared Crew Tactical Map](shots/04_full_block_map.png)
+The launcher is not code-signed, so Windows may warn you about it. Choose More info, then Run anyway. If you would rather not use it, download `NightOwl-win64.zip`, unzip it and run `NightOwl.exe`. You will have to update that copy yourself.
 
 ## Controls
 
-| Key | Action |
+| Key | Does |
 | --- | --- |
-| `WASD` / Arrows | Walk or Drive |
-| `Shift` / `C` (or `Ctrl`) | Sprint / Sneak (reveals nearby NPC sight cones) |
-| `1`–`6` / Scroll | Hands (Shove), Bat, Pistol, Smoke Grenade, Signal Jammer, Shotgun |
-| `Left Click` | Use weapon / gadget / throw smoke |
-| `Right Click` | Peek camera ahead |
-| `R` | Reload pistol / shotgun |
-| `E` | Interact / Open door / Revive downed teammate (hold for locks & safes) |
-| `F` | Secondary action (swap outfit, lift safe, car horn) |
-| `G` | Toss coin distraction |
-| `Q` | Toggle bandana mask |
-| `P` | Crew Phone (Messages, Crew/Steam Invite, Fixer Supplies & Upgrades) |
-| `Tab` | Shared Tactical Map (`LMB` draw route, `RMB` ping, `Z` undo, `C` clear) |
-| `H` | Toggle in-game controls card |
-| `Esc` | Title & Co-op Lobby Menu |
-| `F2` | Cycle weather & time of day (Wet Night / Dry Night / Rainy Day / Clear Day) |
+| WASD, Shift | Move, run. Running into a door slams it open |
+| Mouse, right mouse | Aim and attack, steady aim. Pointing a gun at people makes them put their hands up |
+| Q | Hold, flick, let go for the weapon wheel. Tap for the last weapon |
+| E / F | Use what is in front of you / the other option |
+| C, Space | Get low, dive. Space also vaults counters and goes through glass |
+| V | Mask on or off |
+| G, X, R | Throw what you are holding, put it down, reload |
+| Tab | The plan for this job and the ways you have found |
+| Esc, F11 | Menu, window |
 
-## Release Security
+## The places
 
-See [SECURITY.md](SECURITY.md) for the release verification pipeline, SHA-256 manifest format, and auditable launcher source ([launcher/Program.cs](launcher/Program.cs)).
+- **Hideout.** The map picks a job. The gun wall sells weapons and supplies. The wardrobe changes your coat and the shelf beside it your mask. The range gives free ammo. Two boarded doors are kept for later rooms.
+- **Nite Owl.** One clerk with a shotgun under the counter, and a safe in the back office. 18 ways to find.
+- **Crown Pawn.** A buzzer door, two guards, alarmed cases and a vault. 20 ways to find.
 
-## Building From Source
+If you die you lose that job's take and the supplies you brought. Banked money and bought weapons stay.
 
-- **Game:** Open `project.godot` in Godot 4.7.2 (standard editor for solo/LAN, or GodotSteam 4.7.2 export templates for Steam Spacewar builds). Regenerate baked 2.5D art layers via `python tools/bake_art.py` (requires Pillow).
-- **Launcher:** Run `launcher\build_launcher.cmd` (uses built-in Windows .NET `csc.exe`, zero external dependencies).
+## Playing with friends
+
+Everyone starts the game with the launcher, so you all have the same version. Keep Steam running.
+
+1. **Host:** walk to the radio in the hideout, choose Call the crew, then Host on Steam. A lobby code is copied to your clipboard. Send it to your friend, and stay in the hideout until they arrive.
+2. **Friend:** go to the radio, choose Join somebody, paste the code with Ctrl+V and join.
+3. **Host:** pick a job at the map. Everyone travels together.
+
+Have the game open before you accept a Steam invite. Steam lists it as Spacewar, its test app, so an invite cannot start Night Owl for you.
+
+Without Steam, choose Host on this network and have friends join by IP address. That works on one home network or through a tool like Tailscale. It uses UDP port 7777.
+
+Steam play has not been tested between two PCs yet. Local network play has been tested with two copies on one PC.
+
+## For development
+
+| Task | Command |
+| --- | --- |
+| Route tests and the two-process network check, about 20 s | `bash tools/check.sh` |
+| Staged pictures on a hidden desktop | `bash tools/shots.sh 1920x1080` |
+| Export the Windows build and test that build, about 50 s | `bash tools/release.sh` |
+| Make the release files in `dist/release` | `bash tools/package.sh 2.0.0` |
+| Build the launcher | `launcher\build_launcher.cmd` |
+| Rebuild the art and maps | `python logo.py && python bake.py` in `tools/art` |
+
+Every tuning number is in [defs.gd](defs.gd). Maps are in [tools/art/maps.py](tools/art/maps.py). Automated runs use a separate save and never start Steam.
+
+Set `PY` to a Python with Pillow, numpy and scipy, or put it in `tools/local.env`. The scripts expect Godot 4.7.2 and the GodotSteam templates in `C:/Tools`. How the launcher checks downloads is in [SECURITY.md](SECURITY.md). Version 1 of the game is under the `v1.0.0` tag.

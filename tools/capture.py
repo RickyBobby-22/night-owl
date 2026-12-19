@@ -5,6 +5,7 @@ Usage: python tools/capture.py PATH_TO_GODOT_OR_NIGHTOWL.exe [godot args...] [--
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
+import os
 import subprocess
 import sys
 import uuid
@@ -48,7 +49,7 @@ def run(executable, args, timeout_s=600):
     if not desktop:
         raise c.WinError(c.get_last_error())
     info = Process()
-    log = root / "run.log"
+    log = root / os.environ.get("CAPTURE_LOG", "run.log")
     is_exported = exe.name.lower().startswith("nightowl")
     work_dir = exe.parent if is_exported else root
     try:

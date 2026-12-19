@@ -1,204 +1,118 @@
 extends RefCounted
-# Procedural audio engine: continuous seamless loops (rain ambience, car engine, police siren)
-# plus a pool of punchy spatial one-shot sound effects.
-const L = preload("res://layout.gd")
-const RATE := 22050
-const POOL := 12
+# Plays the synthesised bank. Positions are in metres; the music has a calm and a loud stem in step.
+const POOL := 22
+const NAMES := ["pistol", "revolver", "smg", "shotgun", "silent", "rifle", "pump", "empty", "magout", "magin", "shellin", "cock", "casing0", "casing1", "shell", "hit0", "hit1", "hit2", "crunch", "swing", "punch", "glass0", "glass1", "glass2", "crash", "boom", "thud", "bodyfall", "door", "slam", "locked", "unlock", "pick", "buzz", "power", "cash0", "cash1", "cash2", "till", "bag", "step0", "step1", "step2", "step3", "wetstep0", "wetstep1", "dive", "roll", "alarm", "firebell", "phone", "beep", "beephi", "ui", "uiok", "uino", "wheel", "smoke", "pin", "spray", "drill", "micro", "ding", "spark", "drum", "feedback", "twang", "bark", "gasp", "scream", "grunt", "shout", "engine", "start", "skid", "siren", "rain", "hum", "win", "lose", "stinger"]
+const TRIM := {"pistol": -3., "smg": -5., "shotgun": -1., "revolver": -1., "boom": 1., "stinger": -5., "win": -7., "lose": -7., "firebell": -8., "feedback": -5., "door": -6., "bodyfall": -4., "scream": -8., "gasp": -8., "shout": -7., "grunt": -5.}
 
 var g
-var host: Node
 var bank := {}
-var players: Array[AudioStreamPlayer] = []
-var cursor := 0
+var pool: Array = []
+var at := 0
+var loops := {}
+var calm: AudioStreamPlayer
+var loud: AudioStreamPlayer
+var track := ""
+var music_on := true
+var silent := false
+var alarm_t := 0.
 
-var rain_p: AudioStreamPlayer
-var engine_p: AudioStreamPlayer
-var siren_p: AudioStreamPlayer
-
-func _init(game, parent: Node) -> void:
+func _init(game) -> void:
 	g = game
-	host = parent
+	silent = g.head
+	if silent:
+		return
+	# a grenade, a shotgun and a siren at once should duck, not crackle
+	if AudioServer.get_bus_effect_count(0) == 0:
+		var lim := AudioEffectHardLimiter.new()
+		lim.ceiling_db = -.5
+		lim.release = .12
+		AudioServer.add_bus_effect(0, lim)
+	for n in NAMES:
+		bank[n] = load("res://assets/sfx/%s.wav" % n)
 	for i in POOL:
 		var p := AudioStreamPlayer.new()
-		host.add_child(p)
-		players.append(p)
-	_build()
-	_setup_loops()
+		g.add_child(p)
+		pool.append(p)
+	for n in ["rain", "siren", "hum"]:
+		var p := AudioStreamPlayer.new()
+		p.stream = looped(bank[n])
+		p.volume_db = -60.
+		g.add_child(p)
+		p.play()
+		loops[n] = p
+	calm = AudioStreamPlayer.new()
+	loud = AudioStreamPlayer.new()
+	g.add_child(calm)
+	g.add_child(loud)
 
-func _make_wav(samples: PackedFloat32Array, loop := false) -> AudioStreamWAV:
-	var bytes := PackedByteArray()
-	bytes.resize(samples.size() * 2)
-	for i in samples.size():
-		var s := clampi(int(samples[i] * 32767.0), -32768, 32767)
-		bytes[i * 2] = s & 0xff
-		bytes[i * 2 + 1] = (s >> 8) & 0xff
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = RATE
-	wav.stereo = false
-	wav.data = bytes
-	if loop:
-		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
-		wav.loop_begin = 0
-		wav.loop_end = samples.size()
-	return wav
+func looped(s: AudioStreamWAV) -> AudioStreamWAV:
+	s.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	s.loop_begin = 0
+	s.loop_end = int(s.get_length() * s.mix_rate)
+	return s
 
-func _synth(secs: float, fn: Callable, loop := false) -> AudioStreamWAV:
-	var n := maxi(64, int(secs * RATE))
-	var out := PackedFloat32Array()
-	out.resize(n)
-	var r := RandomNumberGenerator.new()
-	r.seed = n * 131 + 29
-	for i in n:
-		var t := float(i) / RATE
-		var u := float(i) / n
-		out[i] = clampf(fn.call(t, u, r), -1., 1.)
-	return _make_wav(out, loop)
-
-func _build() -> void:
-	bank["door"] = _synth(.16, func(t, u, r):
-		var env := pow(1. - u, 2.)
-		var click := sin(TAU * 920. * t) * (.35 if u < .12 else 0.)
-		return (sin(TAU * (145. - u * 55.) * t) * .55 + click + r.randf_range(-.22, .22)) * env * .6)
-	bank["glass"] = _synth(.52, func(t, u, r):
-		var env := pow(1. - u, 1.35)
-		var hi := sin(TAU * (2600. + 950. * sin(t * 75.)) * t) * .35 + sin(TAU * 4100. * t) * .22
-		var crack: float = r.randf_range(-1., 1.) * (.85 if u < .2 else .38)
-		return (hi + crack) * env * .7)
-	bank["thud"] = _synth(.20, func(t, u, r):
-		var env := pow(1. - u, 2.1)
-		return (sin(TAU * (115. - 75. * u) * t) * .85 + r.randf_range(-.32, .32)) * env * .75)
-	bank["swing"] = _synth(.15, func(t, u, r):
-		var env := sin(u * PI)
-		return r.randf_range(-.5, .5) * env * (.65 + .35 * sin(TAU * 240. * t)))
-	bank["shot"] = _synth(.30, func(t, u, r):
-		var env := pow(1. - u, 2.2)
-		var punch := sin(TAU * (280. * pow(1. - u, 2.2) + 42.) * t) * .68
-		var crack: float = r.randf_range(-1., 1.) * (.95 if u < .16 else .45)
-		return (punch + crack) * env * .9)
-	bank["casing"] = _synth(.10, func(t, u, r):
-		var env := pow(1. - u, 2.4)
-		return (sin(TAU * 4600. * t) * .45 + sin(TAU * 6200. * t) * .3) * env * .28)
-	bank["tick"] = _synth(.05, func(t, u, r):
-		var env := pow(1. - u, 3.)
-		return (sin(TAU * 1800. * t) * .5 + r.randf_range(-.2, .2)) * env * .35)
-	bank["horn"] = _synth(.36, func(t, u, r):
-		var env := minf(1., u * 14.) * minf(1., (1. - u) * 8.)
-		return (sin(TAU * 370. * t) * .45 + sin(TAU * 466. * t) * .4 + sin(TAU * 740. * t) * .15) * env * .42)
-	bank["cash"] = _synth(.28, func(t, u, r):
-		var env := pow(1. - u, 1.3)
-		var f := 1320. if u < .3 else 1760.
-		return (sin(TAU * f * t) * .5 + sin(TAU * f * 1.5 * t) * .28) * env * .42)
-	bank["phone"] = _synth(.18, func(t, u, r):
-		var env := sin(u * PI)
-		var f := 880. if u < .48 else 1175.
-		return sin(TAU * f * t) * env * .26)
-	bank["ping"] = _synth(.16, func(t, u, r):
-		var env := pow(1. - u, 1.8)
-		return sin(TAU * (740. + 240. * u) * t) * env * .32)
-	bank["breaker"] = _synth(.26, func(t, u, r):
-		var env := pow(1. - u, 1.9)
-		return (sin(TAU * (175. - 125. * u) * t) * .7 + r.randf_range(-.45, .45)) * env * .7)
-	bank["smoke"] = _synth(.55, func(t, u, r):
-		var env := minf(1., u * 6.) * pow(1. - u, 1.05)
-		return r.randf_range(-.55, .55) * env * .55)
-	bank["alarm"] = _synth(.20, func(t, u, r):
-		var env := minf(1., u * 10.) * minf(1., (1. - u) * 10.)
-		return (sin(TAU * 1520. * t) * .52 + sin(TAU * 1555. * t) * .35) * env * .32)
-	bank["step"] = _synth(.06, func(t, u, r):
-		var env := pow(1. - u, 2.)
-		return r.randf_range(-.28, .28) * env * .25)
-	bank["hit"] = _synth(.18, func(t, u, r):
-		var env := pow(1. - u, 1.9)
-		return (sin(TAU * (105. - 60. * u) * t) * .85 + r.randf_range(-.55, .55)) * env * .8)
-
-func _setup_loops() -> void:
-	# Filtered pink-ish rain loop (2 seconds seamless).
-	var rain_n := int(2.0 * RATE)
-	var rain_s := PackedFloat32Array()
-	rain_s.resize(rain_n)
-	var r := RandomNumberGenerator.new()
-	r.seed = 404
-	var lp := 0.0
-	for i in rain_n:
-		var white := r.randf_range(-1., 1.)
-		lp = lp * .78 + white * .22
-		var drop := white * .15 if r.randf() < .012 else 0.0
-		rain_s[i] = clampf((lp * .7 + drop) * .35, -1., 1.)
-	rain_p = AudioStreamPlayer.new()
-	rain_p.stream = _make_wav(rain_s, true)
-	rain_p.volume_db = -30.0
-	host.add_child(rain_p)
-	rain_p.play()
-
-	# Warm low engine rumble loop (0.5 s seamless).
-	var eng_wav := _synth(.5, func(t, _u, rr):
-		return (sin(TAU * 54. * t) * .45 + sin(TAU * 108. * t) * .28 + sin(TAU * 162. * t) * .12 + rr.randf_range(-.08, .08)) * .35, true)
-	engine_p = AudioStreamPlayer.new()
-	engine_p.stream = eng_wav
-	engine_p.volume_db = -60.0
-	host.add_child(engine_p)
-	engine_p.play()
-
-	# Distant police siren wail loop (1.2 s seamless).
-	var sir_wav := _synth(1.2, func(t, u, _rr):
-		var f := 640. + 240. * sin(u * TAU)
-		return (sin(TAU * f * t) * .55 + sin(TAU * f * 2. * t) * .15) * .32, true)
-	siren_p = AudioStreamPlayer.new()
-	siren_p.stream = sir_wav
-	siren_p.volume_db = -60.0
-	host.add_child(siren_p)
-	siren_p.play()
-
-func update_ambience(dt: float) -> void:
-	if g.player.is_empty():
+func play(k: String, pos: Vector2, vol := 1., flat := false) -> void:
+	if silent or not bank.has(k):
 		return
-	var p: Vector2 = g.player.pos
-	# Rain loop: fuller outside, muffled inside Nite Owl/Kiosk, silent when dry.
-	var want_rain := -60.0
-	if g.raining:
-		want_rain = -24.0 if L.indoors(p) else -15.5
-	rain_p.volume_db = move_toward(rain_p.volume_db, want_rain, dt * 24.)
-
-	# Engine hum when driving.
-	if g.driving and not g.active_car.is_empty():
-		var spd: float = absf(g.active_car.speed)
-		engine_p.volume_db = move_toward(engine_p.volume_db, -14.0 + minf(spd * .4, 5.0), dt * 30.)
-		engine_p.pitch_scale = lerpf(engine_p.pitch_scale, .78 + clampf(spd / 13., 0., 1.2), minf(1., dt * 8.))
-	else:
-		engine_p.volume_db = move_toward(engine_p.volume_db, -60.0, dt * 35.)
-
-	# Police siren distance attenuation.
-	var best_s := 0.0
-	for car in g.cars:
-		if not car.gone and car.siren:
-			var att := clampf(1. - p.distance_to(car.pos) / 34., 0., 1.)
-			best_s = maxf(best_s, att)
-	var want_s := linear_to_db(best_s * .35) if best_s > .02 else -60.0
-	siren_p.volume_db = move_toward(siren_p.volume_db, want_s, dt * 28.)
-
-func play(kind: String, pos: Vector2, gain := 1.0) -> void:
-	if not bank.has(kind):
+	var v := vol
+	var pan := 1.
+	if not flat:
+		var d: float = g.local().pos.distance_to(pos)
+		v *= clampf(1.15 - d / 26., 0., 1.)
+		if d > 2. and not g.world.los(g.local().pos, pos, false, true):
+			v *= .55
+			pan = .94
+	if v * g.save.vol < .01:
 		return
-	var ear: Vector2 = g.player.pos if not g.player.is_empty() else Vector2(15., 14.)
-	var d := ear.distance_to(pos)
-	var atten := clampf(1. - d / 28., 0., 1.)
-	var vol := atten * gain
-	if vol < .02:
-		return
-	var p := players[cursor % POOL]
-	cursor += 1
-	p.stream = bank[kind]
-	p.volume_db = linear_to_db(vol * .78)
-	p.pitch_scale = g.rng.randf_range(.92, 1.08)
+	var p: AudioStreamPlayer = pool[at % POOL]
+	at += 1
+	p.stream = bank[k]
+	p.volume_db = linear_to_db(v * g.save.vol) + TRIM.get(k, 0.)
+	p.pitch_scale = g.rng.randf_range(.95, 1.05) * pan * lerpf(.55, 1., clampf(g.tscale, 0., 1.))
 	p.play()
 
-func play_ui(kind: String, gain := .7) -> void:
-	if not bank.has(kind):
+func music(t: String) -> void:
+	if silent or t == track:
 		return
-	var p := players[cursor % POOL]
-	cursor += 1
-	p.stream = bank[kind]
-	p.volume_db = linear_to_db(gain * .65)
-	p.pitch_scale = 1.0
-	p.play()
+	track = t
+	calm.stream = looped(load("res://assets/sfx/music_%s.wav" % t))
+	loud.stream = looped(load("res://assets/sfx/music_%s_loud.wav" % t)) if t != "den" else null
+	calm.volume_db = -60.
+	loud.volume_db = -60.
+	calm.play()
+	if loud.stream != null:
+		loud.play()
+
+func set_music(on: bool) -> void:
+	music_on = on
+
+func glide(p: AudioStreamPlayer, want: float, dt: float, rate := 40.) -> void:
+	p.volume_db = move_toward(p.volume_db, linear_to_db(maxf(want, .0008)), dt * rate)
+
+func step(dt: float) -> void:
+	if silent:
+		return
+	var me: Dictionary = g.local()
+	var out: bool = not g.world.indoors(me.pos)
+	glide(loops.rain, (.34 if out else .1) * g.save.vol * (1. if g.scene == "job" else .5), dt)
+	var sir := 0.
+	if g.wave > 0 and g.over == "":
+		sir = .16
+	elif g.police_t >= 0. and g.police_t < 12.:
+		sir = (1. - g.police_t / 12.) * .14
+	glide(loops.siren, sir * g.save.vol * g.save.music * 1.2, dt)
+	glide(loops.hum, .05 * g.save.vol if g.world.power and not out else 0., dt)
+	var m: float = g.save.music * g.save.vol * (.42 if music_on else 0.)
+	if g.menu == "pause" or g.over != "":
+		m *= .4
+	var hot: bool = g.heat >= 2 or g.npcs.list.any(func(n): return n.state == "fight")
+	glide(calm, m * (0. if hot and loud.stream != null else 1.), dt, 60. if hot else 22.)
+	glide(loud, m * 1.15 if hot else 0., dt, 90. if hot else 18.)
+	calm.pitch_scale = lerpf(.6, 1., clampf(g.tscale, 0., 1.))
+	loud.pitch_scale = calm.pitch_scale
+	# the shop alarm, while the police are on their way and there is power to ring it
+	if g.heat >= 2 and g.world.power and not g.world.fire and g.over == "" and g.wave == 0 and g.alarm_by.ends_with("ALARM.") or g.alarm_by == "PANIC BUTTON." and g.wave == 0 and g.world.power and g.over == "":
+		alarm_t -= dt
+		if alarm_t <= 0.:
+			alarm_t = .5
+			play("alarm", g.world.rooms[0].rect.get_center(), .4)
