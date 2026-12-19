@@ -90,8 +90,10 @@ func ocentre(o: Dictionary) -> Vector2:
 	return o.pos + Vector2(o.w, o.d) / 2.
 
 func add_obj(k: String, pos: Vector2, n := 0) -> int:
-	objs.append(_obj({"k": k, "x": pos.x, "y": pos.y, "car": k == "cruiser", "flip": k == "cruiser" and n == 1}))
+	objs.append(_obj({"k": k, "x": pos.x, "y": pos.y, "car": k == "cruiser"}))
 	objs[-1].loose = true
+	if k == "cruiser" and n == 1:
+		objs[-1].k = "cruiser_l"      # facing left is its own picture, so the lettering still reads
 	refresh()
 	return objs.size() - 1
 
@@ -251,31 +253,38 @@ func move_doors(dt: float, bodies: Array) -> Array:
 			d.av *= exp(-dt * 4.5)
 			if d.mat in ["glass", "steel"]:
 				d.av -= d.ang * dt * 14.
+			if d.get("closing", 0.) > 0.:
+				d.closing -= dt
+				d.av = 0.
+				d.ang = move_toward(d.ang, 0., dt * 6.)
+				if absf(d.ang) < .01:
+					d.closing = 0.
 			d.ang = clampf(d.ang + d.av * dt, -1.95, 1.95)
 			if absf(d.ang) >= 1.94:
 				d.av *= -.25
-			for b in bodies:
-				var rel: Vector2 = b.pos - d.pivot
-				var far := rel.length()
-				if far > d.size + R + .04:
-					continue
-				var dir := Vector2.from_angle(d.base + d.ang)
-				var along := rel.dot(dir)
-				var side := dir.cross(rel)
-				if along < .02 or absf(side) >= R + .05 or far < .12:
-					continue
-				var s := signf(side) if side != 0. else 1.
-				if not b.player and d.get("by", 0) < 0 and absf(d.av) * along > 3.1 and signf(d.av) == s and b.id != d.get("by", -2):
-					hits.append([b.id, dir.orthogonal() * -s * 0. + Vector2(-dir.y, dir.x) * signf(d.av), i])
-				var need := asin(minf(1., (R + .06) / maxf(far, .3)))
-				var want := angle_difference(d.base, rel.angle()) - s * need
-				if absf(want) > 1.95 or (far < .34 and absf(d.ang) > 1.2):
-					continue
-				var push := clampf((want - d.ang) / dt, -14., 14.)
-				if push * -s > 0.:
-					d.ang = want
-					d.av = clampf(push * .8, -11., 11.)
-					d.by = b.id
+			if d.get("closing", 0.) <= 0.:
+				for b in bodies:
+					var rel: Vector2 = b.pos - d.pivot
+					var far := rel.length()
+					if far > d.size + R + .04:
+						continue
+					var dir := Vector2.from_angle(d.base + d.ang)
+					var along := rel.dot(dir)
+					var side := dir.cross(rel)
+					if along < .02 or absf(side) >= R + .05 or far < .12:
+						continue
+					var s := signf(side) if side != 0. else 1.
+					if not b.player and d.get("by", 0) < 0 and absf(d.av) * along > 3.1 and signf(d.av) == s and b.id != d.get("by", -2):
+						hits.append([b.id, dir.orthogonal() * -s * 0. + Vector2(-dir.y, dir.x) * signf(d.av), i])
+					var need := asin(minf(1., (R + .06) / maxf(far, .3)))
+					var want := angle_difference(d.base, rel.angle()) - s * need
+					if absf(want) > 1.95 or (far < .34 and absf(d.ang) > 1.2):
+						continue
+					var push := clampf((want - d.ang) / dt, -14., 14.)
+					if push * -s > 0.:
+						d.ang = want
+						d.av = clampf(push * .8, -11., 11.)
+						d.by = b.id
 		else:
 			d.ang = move_toward(d.ang, 0., dt * 8.)
 			d.av = 0.
@@ -337,7 +346,7 @@ func los(a: Vector2, b: Vector2, low := false, through_smoke := false) -> bool:
 			return false
 		if not through_smoke and smoke_on:
 			fog += smoke_at(p) * .16
-			if fog > .8:
+			if fog > .55:
 				return false
 	return true
 
@@ -418,7 +427,7 @@ func emit_smoke(pos: Vector2, secs := 9., rate := 10.) -> void:
 	if smoke.size() != nw * nh:
 		smoke.resize(nw * nh)
 	smoke_on = true
-	sources.append({"pos": pos, "t": secs, "rate": rate})
+	sources.append({"pos": pos, "t": secs, "rate": rate, "age": 0.})
 
 func move_smoke(dt: float) -> void:
 	smoke_t += dt
@@ -428,9 +437,18 @@ func move_smoke(dt: float) -> void:
 	smoke_t = 0.
 	for s in sources:
 		s.t -= st
+		s.age += st
+		# it goes off with a thump: a ball of it at once, then a steady feed
 		var c := cell(s.pos)
-		var i := c.y * nw + c.x
-		smoke[i] = minf(smoke[i] + s.rate * st, 6.)
+		var r := mini(4, 1 + int(s.age * 7.)) if s.age < 1.2 else 1
+		for y in range(-r, r + 1):
+			for x in range(-r, r + 1):
+				var q := c + Vector2i(x, y)
+				if Vector2(x, y).length() > r + .3 or q.x < 1 or q.y < 1 or q.x >= nw - 1 or q.y >= nh - 1:
+					continue
+				var i := q.y * nw + q.x
+				if smoke[i] < 1.6 and los(s.pos, centre(q), false, true):
+					smoke[i] = minf(smoke[i] + s.rate * st * .55, 1.6)
 	sources = sources.filter(func(s): return s.t > 0.)
 	var open := PackedByteArray()
 	open.resize(nw * nh)
@@ -455,8 +473,8 @@ func move_smoke(dt: float) -> void:
 			if v == 0. and sum == 0.:
 				continue
 			if k > 0:
-				v += (sum / k - v) * minf(1., 2.6 * st) * (k / 4.)
-			v -= (v * (.09 if indoors(centre(Vector2i(x, y))) else .3) + .012) * st
+				v += (sum / k - v) * minf(.9, 3.4 * st) * (k / 4.)
+			v -= (v * (.07 if indoors(centre(Vector2i(x, y))) else .16) + .012) * st
 			nd[i] = maxf(v, 0.)
 			total += nd[i]
 	smoke = nd

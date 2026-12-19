@@ -61,7 +61,7 @@ func add(kind: String, pos: Vector2, face: float, gun: String, keys: String) -> 
 	ids += 1
 	var n := People.make(look_for(kind, ids), pos)
 	n.merge({"id": ids, "kind": kind, "face": face, "home": pos, "home_face": face, "gun": gun, "keys": keys, "state": "calm", "t": 0., "hp": 1., "vel": Vector2.ZERO, "alert": 0., "warn": 0, "path": PackedVector2Array(), "pi": 0, "goal": pos, "repath": 0.,
-		"wait": g.rng.randf_range(.5, 3.), "step_i": ids, "cover": 0., "threat": -1, "last": pos, "aim_t": 0., "cd": 0., "burst": 0, "seen_t": 9., "stuck": 0., "turn": 0., "prev": pos, "net_pos": pos, "net_face": face, "strafe": 1., "bleed": 0., "seed": ids * .37, "what": "", "oi": -1, "told": false}, true)
+		"wait": g.rng.randf_range(.5, 3.), "step_i": ids, "cover": 0., "threat": -1, "last": pos, "aim_t": 0., "cd": 0., "burst": 0, "seen_t": 9., "stuck": 0., "turn": 0., "prev": pos, "net_pos": pos, "net_face": face, "strafe": 1., "bleed": 0., "seed": ids * .37, "what": "", "oi": -1, "told": false, "blind": 0., "cough": 0., "calling": "", "call_t": 0., "call_need": 1., "call_p": 0.}, true)
 	n.hp = {"guard": 2., "watchman": 2., "cop": 2., "swat": 3.6}.get(kind, 1.)
 	list.append(n)
 	return n
@@ -91,6 +91,12 @@ func say_local(id: int, txt: String, col: String) -> void:
 	talk[id] = {"t": 2.2, "txt": txt, "col": Color(col)}
 
 func set_state(n: Dictionary, s: String) -> void:
+	if (n.state == "call" and s != "call") or s in ["hands", "tied", "out", "dead", "stun", "gone"]:
+		if n.calling in ["radio", "button"] and g.police_t < 0. and g.wave == 0:
+			g.ev("toast", ["STOPPED THE GUARD'S RADIO." if n.calling == "radio" else "STOPPED THE PANIC BUTTON.", "8fe08a"])
+		n.calling = ""
+		n.call_t = 0.
+		n.call_p = 0.
 	n.state = s
 	n.t = 0.
 	n.path = PackedVector2Array()
@@ -123,9 +129,37 @@ func step(dt: float) -> void:
 		n.cover = maxf(0., n.cover - dt)
 		n.seen_t += dt
 		var before: Vector2 = n.pos
-		if looking and upright(n) and g.over == "":
+		n.blind = maxf(0., n.blind - dt)
+		var choke: bool = g.world.smoke_on and upright(n) and g.world.smoke_at(n.pos) > .45
+		if looking and upright(n) and g.over == "" and n.blind <= 0.:
 			notice(n, .1)
-		think(n, dt)
+		if n.blind > 0. and upright(n) and n.state != "hands":
+			stagger(n, dt)
+		elif choke and n.state in ["calm", "look", "fight", "startle"]:
+			smoked(n, dt)
+		else:
+			think(n, dt)
+		if n.calling in ["radio", "button"]:
+			if not upright(n) or n.state == "hands" or n.blind > 0. or (n.calling == "button" and not g.world.power):
+				var was: String = n.calling
+				n.calling = ""
+				n.call_t = 0.
+				n.call_p = 0.
+				if g.police_t < 0. and g.wave == 0:
+					g.ev("toast", ["STOPPED THE GUARD'S RADIO." if was == "radio" else "STOPPED THE PANIC BUTTON.", "8fe08a"])
+			else:
+				n.call_t += dt
+				n.call_p = clampf(n.call_t / maxf(.01, n.call_need), 0., 1.)
+				if n.call_t >= n.call_need:
+					var kind: String = n.calling
+					n.calling = ""
+					n.call_t = 0.
+					n.call_p = 0.
+					n.told = true
+					if kind == "radio":
+						g.call_police("GUARD RADIOED IT IN", -1., "call")
+					else:
+						g.call_police("PANIC BUTTON", -1., "silent")
 		if n.vel.length_squared() > .02:
 			n.pos = g.world.slide(n.pos, n.vel * dt)
 			if n.vel.length() > 5.5:
@@ -142,11 +176,54 @@ func step(dt: float) -> void:
 	for i in calls.size():
 		calls[i] -= dt
 		if calls[i] <= 0.:
-			g.call_police("SOMEBODY GOT OUT AND CALLED IT IN.")
+			g.call_police("WITNESS CALLED 911", -1., "call")
 	calls = calls.filter(func(c): return c > 0.)
+
+# White light, ringing ears: hands to the face, going nowhere.
+func dazzle(n: Dictionary, secs: float) -> void:
+	if n.state in ["calm", "look", "leave"]:
+		g.raise_heat(1)
+		set_state(n, "fight" if n.kind in HARD else "cower")
+		n.last = n.pos
+	n.blind = maxf(n.blind, secs)
+	n.aim_t = 0.
+	n.burst = 0
+	n.seen_t = 9.
+	say(n, ["MY EYES!", "I CAN'T SEE!", "AAGH!"][g.rng.randi() % 3], "ffffff")
+
+func stagger(n: Dictionary, dt: float) -> void:
+	n.aim_t = 0.
+	n.face += sin(n.t * 5. + n.seed * 9.) * dt * 4.
+	n.pos = g.world.slide(n.pos, Vector2.from_angle(n.face) * dt * .5)
+
+# Inside smoke you cough and feel your way out of it. You do not aim.
+func smoked(n: Dictionary, dt: float) -> void:
+	n.aim_t = 0.
+	n.burst = 0
+	n.cough -= dt
+	if n.cough <= 0.:
+		n.cough = g.rng.randf_range(1.1, 2.2)
+		g.sound("cough%d" % g.rng.randi_range(0, 1), n.pos, .7)
+		if g.rng.randf() < .5:
+			say(n, ["*COUGH*", "WHERE ARE THEY?", "I CAN'T SEE!"][g.rng.randi() % 3], "d8d4e4")
+	var best := Vector2.ZERO
+	var low: float = g.world.smoke_at(n.pos)
+	for k in 8:
+		var d := Vector2.from_angle(k * TAU / 8.)
+		for far in [1.2, 2.4]:
+			var v: float = g.world.smoke_at(n.pos + d * far) + far * .02
+			if v < low - .05 and g.world.los(n.pos, n.pos + d * far, true, true):
+				low = v
+				best = d
+	if best != Vector2.ZERO:
+		n.face = lerp_angle(n.face, best.angle(), 1. - exp(-dt * 6.))
+		n.pos = g.world.slide(n.pos, best * dt * 1.1)
 
 func set_act(n: Dictionary) -> void:
 	n.crouch = n.state in ["cower"] or (n.state == "fetch")
+	if n.blind > 0. and upright(n):
+		n.act = "hands_up"
+		return
 	match n.state:
 		"hands", "cower": n.act = "hands_up"
 		"out", "dead", "tied", "stun": n.act = "down"
@@ -215,14 +292,21 @@ func open_up(n: Dictionary, dir: Vector2, dt: float) -> void:
 				d.av = (1. if Vector2.from_angle(d.base).cross(dir) > 0. else -1.) * 11.
 				d.by = n.id
 		elif n.kind in STAFF or g.world.inside_of(d, n.pos):
-			g.set_door(i, false)
+			if d.lock == "mag":
+				for k in g.world.doors.size():
+					if g.world.doors[k].lock == "mag":
+						g.set_door(k, false)
+						if n.state in ["calm", "look"]:
+							g.uses.timers.append([3.5, k, "lock"])
+			else:
+				g.set_door(i, false)
+				if n.state in ["calm", "look"]:
+					g.uses.timers.append([3.5, i, "lock"])
 			g.sound("unlock", d.rect.get_center(), .5)
-			if n.state in ["calm", "look"]:
-				g.uses.timers.append([3.5, i, "lock"])
 
 # ---------------------------------------------------------------- eyes
 func sees(n: Dictionary, p: Dictionary) -> float:
-	if p.dead or p.vent > 0.:
+	if p.dead or p.vent > 0. or n.blind > 0.:
 		return 0.
 	var to: Vector2 = p.pos - n.pos
 	var d := to.length()
@@ -345,20 +429,36 @@ func react(n: Dictionary) -> void:
 	match n.kind:
 		"guard", "watchman", "cop", "swat":
 			set_state(n, "fight")
-			if not n.told and n.kind in ["guard", "watchman"]:
-				n.told = true
-				g.uses.timers.append([3.2, n.id, "radio"])
+			if not n.told and n.calling == "" and n.kind in ["guard", "watchman"]:
+				n.calling = "radio"
+				n.call_t = 0.
+				n.call_need = 3.2
+				n.call_p = 0.
+				say(n, "DISPATCH! ROBBERY IN PROGRESS!", "ffb0a0")
 		"clerk":
 			var near := INF
 			for p in g.players:
 				if not p.dead:
 					near = minf(near, p.pos.distance_to(n.pos))
-			set_state(n, "fetch" if n.gun != "" and near > 2. and g.rng.randf() < .72 else ("call" if g.rng.randf() < .6 else "cower"))
+			if n.gun != "" and near > 2. and g.rng.randf() < .72:
+				set_state(n, "fetch")
+			elif g.rng.randf() < .6:
+				set_state(n, "call")
+				n.calling = "phone"
+				n.call_t = 0.
+				n.call_need = 3.0
+				n.call_p = 0.
+				say(n, "CALLING THE COPS!", "ffb0a0")
+			else:
+				set_state(n, "cower")
 		"broker":
 			set_state(n, "fetch")
-			if g.world.power and not n.told:
-				n.told = true
-				g.uses.timers.append([1.3, n.id, "button"])
+			if g.world.power and not n.told and n.calling == "":
+				n.calling = "button"
+				n.call_t = 0.
+				n.call_need = 2.0
+				n.call_p = 0.
+				say(n, "HITTING THE PANIC BUTTON!", "ff9ad0")
 		_:
 			set_state(n, "flee" if g.rng.randf() < .62 else "cower")
 
@@ -395,7 +495,8 @@ func cam_angle(o: Dictionary) -> float:
 	return o.dir + sin(g.job_t * .55 + o.pos.x) * .55
 
 func watch_cameras(dt: float) -> void:
-	if not g.world.power or g.scene != "job" or g.over != "":
+	if not g.world.power or g.scene != "job" or g.over != "" or g.jam_t > 0.:
+		cam_alert = 0.
 		return
 	var hot := false
 	for i in cams:
@@ -513,7 +614,7 @@ func evacuate() -> void:
 			set_state(n, "evac")
 			n.wait = g.rng.randf_range(.3, 2.)
 	say(gatekeeper() if not gatekeeper().is_empty() else list[0], "EVERYBODY OUT!", "ffd88a")
-	g.call_police("FIRE DEPARTMENT IS ON THE WAY.", 60.)
+	g.call_police("FIRE ALARM PULLED", 60., "fire")
 
 func door_slam(id: int, dir: Vector2) -> void:
 	var n := by_id(id)
@@ -561,6 +662,8 @@ func think(n: Dictionary, dt: float) -> void:
 				set_state(n, "gone")
 				calls.append(4.)
 				g.raise_heat(1)
+				if g.police_t < 0. and g.wave == 0:
+					g.ev("toast", ["A WITNESS GOT OUT! CALLING 911...", "ffd88a"])
 			elif n.stuck > 1.6:
 				set_state(n, "cower")
 		"evac":
@@ -574,14 +677,20 @@ func think(n: Dictionary, dt: float) -> void:
 				say(n, "GET OUT OF MY STORE!", "ff9a8a")
 		"call":
 			var ph: Vector2 = mark("phone", 0)
+			n.calling = "phone"
 			if n.what == "talking":
+				n.call_p = clampf(n.t / 3., 0., 1.)
 				if n.t > 3.:
 					n.what = ""
-					g.call_police("THE CLERK CALLED 911.")
+					n.calling = ""
+					n.call_p = 0.
+					g.call_police("CLERK CALLED 911", -1., "call")
 					set_state(n, "cower")
 			elif go(n, ph, 4., dt):
 				set_state(n, "call")
+				n.calling = "phone"
 				n.what = "talking"
+				n.call_p = 0.
 				say(n, "POLICE? YES, RIGHT NOW!", "ffb0a0")
 			elif n.stuck > 2.:
 				set_state(n, "cower")
@@ -669,6 +778,14 @@ func fight(n: Dictionary, dt: float) -> void:
 		return
 	n.aim_t = maxf(0., n.aim_t - dt * 1.5)
 	n.burst = 0
+	if g.world.smoke_on and n.pos.distance_to(n.last) < 9. and not g.world.los(n.pos, n.last) and g.world.los(n.pos, n.last, false, true):
+		# that is smoke between you, not a wall. Nobody walks into that: wait at the edge and shout.
+		n.face = lerp_angle(n.face, n.pos.angle_to_point(n.last), 1. - exp(-dt * 8.))
+		n.cough -= dt
+		if n.cough <= 0.:
+			n.cough = g.rng.randf_range(2.5, 4.5)
+			say(n, ["LOST THEM!", "HOLD. HOLD!", "COME OUT OF THERE!"][g.rng.randi() % 3], "ffd88a")
+		return
 	if n.kind == "clerk" and n.home.distance_to(n.last) > 7.:
 		go(n, n.home, 2., dt)
 		return
@@ -752,8 +869,13 @@ func knock_out(n: Dictionary) -> void:
 
 func die(n: Dictionary, dir: Vector2, kind: String) -> void:
 	g.tally.kills += 1
-	if not (n.kind in HARD) and n.state != "fight":
+	var bill := "cop" if n.kind in ["cop", "swat"] else ("armed" if n.kind in HARD or n.state == "fight" else "civ")
+	g.tally.bill[bill] += 1
+	if bill == "civ":
 		g.tally.civ += 1
+		if g.police_t > 6. and g.wave == 0:
+			g.police_t = maxf(6., g.police_t - 8.)       # nobody takes their time over a murder
+	g.ev("bill", [n.pos, "%s KILLED  -%d%%" % [{"cop": "OFFICER", "armed": "GUARD", "civ": "BYSTANDER"}[bill], int(D.BILL[bill][0] * 100.)]])
 	disarm(n)
 	set_state(n, "dead")
 	n.bleed = .6
@@ -766,6 +888,8 @@ func die(n: Dictionary, dir: Vector2, kind: String) -> void:
 		g.fx("blood", n.pos, dir, 14)
 
 func disarm(n: Dictionary) -> void:
+	if n.gun != "" and D.NPC_GUNS[n.gun].drop == "":
+		n.gun = ""
 	if n.gun != "" and (n.state == "fight" or n.kind in HARD):
 		g.drop_weapon(D.NPC_GUNS[n.gun].drop, n.pos + Vector2(g.rng.randf_range(-.4, .4), .3), maxi(3, int(D.WEAPONS[D.NPC_GUNS[n.gun].drop].mag) / 2))
 		if n.kind in HARD or n.kind in ["clerk", "broker"]:
@@ -779,7 +903,7 @@ func drop_keys(n: Dictionary) -> void:
 # ---------------------------------------------------------------- police
 func send_wave(w: int) -> void:
 	var alive := list.filter(func(n): return n.kind in ["cop", "swat"] and upright(n)).size()
-	var count := mini(2 + int(w / 2.), 8 - alive)
+	var count := mini(2 + int(w / 2.) + mini(2, int(g.tally.civ)), 8 - alive)
 	if g.net.is_coop():
 		count += g.players.size() - 1
 	if count <= 0:
@@ -841,7 +965,7 @@ func add_cop(id: int, kind: String, pos: Vector2, gun: String) -> void:
 
 # ---------------------------------------------------------------- co-op
 func pack() -> Array:
-	return list.map(func(n): return [n.id, n.pos, n.face, n.act, n.state, int(n.crouch), n.gun, snappedf(n.aim_t, .05), snappedf(n.alert, .1), n.keys])
+	return list.map(func(n): return [n.id, n.pos, n.face, n.act, n.state, int(n.crouch), n.gun, snappedf(n.aim_t, .05), snappedf(n.alert, .1), n.keys, n.calling, snappedf(n.call_p, .05)])
 
 func unpack(a: Array) -> void:
 	for e in a:
@@ -857,4 +981,6 @@ func unpack(a: Array) -> void:
 		n.aim_t = e[7]
 		n.alert = e[8]
 		n.keys = e[9]
+		n.calling = e[10] if e.size() > 10 else ""
+		n.call_p = e[11] if e.size() > 11 else 0.
 		n.seen_t = 0. if n.act == "aim" else 9.

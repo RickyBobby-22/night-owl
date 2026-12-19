@@ -10,6 +10,7 @@ var throws: Array = []
 var charges: Array = []
 var booms: Array = []             # queued explosions, so propane chains
 var racket := 0.                  # how much the street has had to listen to
+var racket_warn := false
 var dry := {}
 
 func _init(game) -> void:
@@ -21,6 +22,7 @@ func reset() -> void:
 	charges.clear()
 	booms.clear()
 	racket = 0.
+	racket_warn = false
 
 # ---------------------------------------------------------------- holding things
 func has(p: Dictionary, w: String) -> bool:
@@ -69,12 +71,12 @@ func drive(p: Dictionary, inp: Dictionary, dt: float) -> void:
 		if inp.get("fire_p", false):
 			hurl_heavy(p)
 		return
-	if inp.get("throw", false):
+	if inp.get("throw", false) and not d.get("gadget", false):
 		throw_held(p, inp.aim)
 		return
 	if inp.get("reload", false):
 		start_reload(p)
-	p.buffer = .16 if inp.get("fire_p", false) else maxf(0., p.get("buffer", 0.) - dt)
+	p.buffer = .16 if inp.get("fire_p", false) or (d.get("gadget", false) and inp.get("throw", false)) else maxf(0., p.get("buffer", 0.) - dt)
 	if p.use_t > 0. or p.drag >= 0:
 		return
 	var want: bool = p.buffer > 0. or (d.get("auto", false) and inp.get("fire", false))
@@ -82,14 +84,14 @@ func drive(p: Dictionary, inp: Dictionary, dt: float) -> void:
 		return
 	p.buffer = 0.
 	if d.get("gadget", false):
-		if g.scene == "den" and p.w == "c4":
+		if g.scene == "den" and p.w in ["c4", "flash", "jam"]:
 			g.toast("NOT IN HERE.", "ffb08a")
 			return
 		p.cd = .35
 		p.gad[p.w] -= 1
 		p.swing = .2
 		var kind: String = p.w
-		send_throw(p, kind, inp.aim, 1.6 if kind == "c4" else (8. if kind == "smoke" else 9.))
+		send_throw(p, kind, inp.aim, {"c4": 1.6, "jam": 1.6, "coin": 9.}.get(kind, 8.))
 		if p.gad[kind] <= 0:
 			equip(p, p.last_w if has(p, p.last_w) else "hands")
 	elif d.get("melee", false):
@@ -152,6 +154,7 @@ func fire(p: Dictionary, d: Dictionary, tgt: Vector2) -> void:
 	p.recoil = d.recoil
 	g.kick -= p.aim * d.kick
 	g.shake = maxf(g.shake, d.shake)
+	g.pad.rumble(d.kick * .05, d.kick * .075, .07 + d.kick * .008)
 	p.vel -= p.aim * d.kick * .12
 	if d.has("pump"):
 		p.pump = d.pump
@@ -417,7 +420,7 @@ func window_hit(i: int, dmg: float, pos: Vector2, body := false) -> void:
 		if body:
 			g.way("window")
 		if g.world.name == "pawn" and g.world.power and g.scene == "job":
-			g.call_police("GLASS ALARM.")
+			g.call_police("ALARMED GLASS BROKEN", -1., "loud")
 	else:
 		g.fx("crack", c, Vector2.ZERO, 5, i)
 		g.sound("glass1", c, .4)
@@ -437,7 +440,7 @@ func door_hit(i: int, dmg: float, pos: Vector2, dir: Vector2) -> void:
 			g.sound("glass0", pos, 1.)
 			g.noise(pos, 13., "glass", -1)
 			if d.lock == "mag" and g.world.power:
-				g.call_police("DOOR ALARM.")
+				g.call_police("ALARMED DOOR FORCED", -1., "loud")
 		return
 	if d.locked and d.hp <= 0.:
 		g.set_door(i, false)
@@ -506,7 +509,7 @@ func wreck(i: int, dir: Vector2, p: Dictionary) -> void:
 		spill(i, dir)
 		g.way("smash")
 		if g.world.power and g.scene == "job":
-			g.call_police("CASE ALARM.")
+			g.call_police("ALARMED CASE SMASHED", -1., "loud")
 	elif b in ["atm", "cigs", "oddshelf"]:
 		spill(i, dir)
 		if b == "atm":
@@ -550,13 +553,16 @@ func cut_power() -> void:
 			g.set_door(i, false)
 	g.npcs.lights_went_out()
 
-# Loud things add up. Enough of them and the neighbours stop pretending.
+# Loud gunfire and blasts add up: warn once so players know the street is listening.
 func disturb(n: float) -> void:
 	if g.scene != "job" or g.police_t >= 0. or g.wave > 0:
 		return
 	racket += n
-	if racket > 5.5:
-		g.call_police("NEIGHBORS CALLED IT IN.", float(g.world.data.police) + 6.)
+	if racket > 3.5 and not racket_warn:
+		racket_warn = true
+		g.ev("toast", ["TOO LOUD! NEIGHBORS ARE HEARING THIS.", "ffd88a"])
+	if racket > 6.5:
+		g.call_police("NEIGHBORS CALLED 911 (NOISE)", float(g.world.data.police) + 6., "call")
 
 # ---------------------------------------------------------------- explosions
 func explode(pos: Vector2, r: float) -> void:
@@ -607,6 +613,28 @@ func explode(pos: Vector2, r: float) -> void:
 		var dd: float = p.pos.distance_to(pos)
 		if not p.dead and dd < r * .72:
 			g.ev("hit", [p.slot, 2 if dd < r * .4 else 1, pos.direction_to(p.pos)])
+
+# Nobody in sight of it can see, aim or dial for a few seconds. That includes you.
+func flashbang(pos: Vector2) -> void:
+	g.ev("flash", [pos])
+	g.noise(pos, 24., "blast", -1)
+	disturb(1.2)
+	for n in g.npcs.list:
+		var d: float = n.pos.distance_to(pos)
+		if g.npcs.upright(n) and d < 7.5 and g.world.los(pos, n.pos, false, true):
+			g.npcs.dazzle(n, 4.2 if d < 5. else 2.6)
+
+func flash_fx(pos: Vector2) -> void:
+	g.snd("flash", pos, 1.)
+	g.view_call("fx", ["flash", pos, Vector2.ZERO, 1, null])
+	var p: Dictionary = g.local()
+	var d: float = p.pos.distance_to(pos)
+	if not p.dead and d < 7. and g.world.los(pos, p.pos, false, true):
+		# looking away helps, the way it does for everyone who has ever thrown one
+		var facing: float = p.aim.dot(p.pos.direction_to(pos))
+		g.view_call("dazzle", [clampf(1.5 - d / 7., .3, 1.) * (1. if facing > .1 else .35)])
+	g.shake = maxf(g.shake, .4 if d < 8. else .1)
+	g.pad.rumble(.8, .8, .2)
 
 func boom_fx(pos: Vector2, r: float) -> void:
 	g.snd("boom", pos, 1., true)
@@ -664,7 +692,7 @@ func host_throw(p: Dictionary, k: String, aim: Vector2, reach: float) -> void:
 				if not g.world.windows[i].broken:
 					dist = maxf(.2, t - .25)
 	var free: float = g.world.ray(from, dir, dist)
-	if k == "coin" or k == "smoke":
+	if k in ["coin", "smoke", "flash", "jam"]:
 		for i in g.world.windows.size():
 			if not g.world.windows[i].broken:
 				var t: float = cross(g.world.windows[i].rect, from, dir, dist)
@@ -682,8 +710,13 @@ func land(t: Dictionary) -> void:
 		g.noise(t.b, 8., "coin", -1)
 		g.fx("coin", t.b)
 	elif k == "smoke":
-		g.ev("smoke", [t.b, 9., 12.])
+		g.ev("smoke", [t.b, 11., 14.])
 		g.noise(t.b, 7., "thud", -1)
+	elif k == "flash":
+		booms.append([t.b, 0., .35])
+		g.sound("casing1", t.b, 1.)
+	elif k == "jam":
+		g.ev("jam", [t.b, 25.])
 	elif k == "c4":
 		g.ev("charge", [t.b, 2.8])
 		g.sound("unlock", t.b, .6)
@@ -775,4 +808,7 @@ func step(dt: float) -> void:
 		b[2] -= dt
 		if b[2] <= 0.:
 			booms.erase(b)
-			explode(b[0], b[1])
+			if b[1] > 0.:
+				explode(b[0], b[1])
+			else:
+				flashbang(b[0])

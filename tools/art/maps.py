@@ -276,7 +276,7 @@ def den():
     m.obj("gunrack", 20.3, 2); m.obj("ammobox", 20.4, 2.15); m.obj("ammobox", 21.5, 2.15); m.obj("maskshelf", 23.25, 2); m.obj("wardrobe", 26, 2.1)
     m.obj("bed", 26.5, 5.4); m.obj("stash", 21.6, 5.9); m.obj("punchbag", 20.7, 9.2); m.obj("kitchen", 22.4, 10.4); m.obj("poster2", 25.4, 2); m.obj("rack1", 24.6, 10.55); m.obj("bin", 21.5, 10.6); m.obj("planks", 25.2, 12.5)
     # range: a long lane, real targets, free ammunition
-    m.obj("ammobox", 13.2, 16.4); m.obj("poster1", 13.3, 12.5); m.obj("extinguisher", 14.2, 12.5); m.obj("pallets", 11.2, 16)
+    m.obj("ammobox", 13.2, 16.4); m.obj("poster1", 13.3, 12.5); m.obj("extinguisher", 14.2, 12.5); m.obj("roller_switch", 15.9, 12.5); m.obj("pallets", 11.2, 16)
     for x, y in [(20.5, 14), (22.5, 16.2), (24.6, 13.8), (26.4, 15.4), (26.6, 13.6)]:
         m.obj("target", x, y)
     m.obj("crates1", 18.2, 15.9); m.obj("drum0", 23.4, 14.9)

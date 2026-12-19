@@ -2,14 +2,22 @@ extends RefCounted
 # Everything E and F can do. options() is pure, so a guest can show the prompt and fill the bar
 # locally; host_use() is the only place the world changes.
 const D = preload("res://defs.gd")
+const Games = preload("res://games.gd")
 const REACH := 1.2
+const HAUL := 1000          # p.drag above this is a friend, not a body from the list
 
 var g
 var target := {}         # what the local player would use: {type, i, pos, opts}
 var trucks: Array = []
 var timers: Array = []   # [seconds left, object index, what happens]
 var ring := {}           # a phone ringing: {pos, t}
-var bell_t := 0.
+var game = null          # the hands-on job the local player is in the middle of
+var game_key := ""
+var game_op: Array = []
+var game_tg := {}
+var game_t := 0.
+var saved := {}          # half-finished drilling waits for you
+var range_t := -1.       # the practice clock
 
 func _init(game) -> void:
 	g = game
@@ -19,7 +27,9 @@ func reset() -> void:
 	trucks.clear()
 	timers.clear()
 	ring = {}
-	bell_t = 0.
+	game = null
+	saved.clear()
+	range_t = -1.
 
 # ---------------------------------------------------------------- what is in reach
 func find(p: Dictionary) -> Dictionary:
@@ -29,7 +39,7 @@ func find(p: Dictionary) -> Dictionary:
 	var tries := []
 	for q in g.players:
 		if q.dead and q.slot != p.slot and q.pos.distance_to(p.pos) < 1.3:
-			return {"type": "crew", "i": q.slot, "pos": q.pos + Vector2(0, -.9), "opts": [["revive", "PATCH UP " + q.name, 2., false]]}
+			return {"type": "crew", "i": q.slot, "pos": q.pos + Vector2(0, -.9), "opts": [["revive", "PATCH UP " + q.name, 2., false], ["haul", "DRAG TO THE CAR", .0, false]]}
 	for n in g.npcs.list:
 		if n.state in ["hands", "tied", "out", "dead"] and n.pos.distance_to(p.pos) < 1.35:
 			tries.append(["npc", n.id, n.pos, n.pos.distance_to(p.pos) + (0. if n.state == "hands" else .45)])
@@ -39,10 +49,26 @@ func find(p: Dictionary) -> Dictionary:
 			tries.append(["weap", id, g.weaps[id].pos, d + .1])
 	for i in w.doors.size():
 		var d: Dictionary = w.doors[i]
-		if d.locked and not d.broken:
+		if d.broken:
+			continue
+		if d.locked:
 			var q: Vector2 = p.pos.clamp(d.rect.position, d.rect.end)
 			if q.distance_to(p.pos) < 1.0:
 				tries.append(["door", i, d.rect.get_center(), q.distance_to(p.pos) + .05])
+		elif stands_open(d):
+			# the leaf is where your hand goes, wherever it has swung to
+			var tip: Vector2 = w.door_tip(d)
+			var q := Geometry2D.get_closest_point_to_segment(p.pos, d.pivot, tip)
+			var gap: float = minf(q.distance_to(p.pos), d.rect.get_center().distance_to(p.pos))
+			if gap < 1.0:
+				tries.append(["door", i, (d.pivot + tip) / 2., gap + .4])
+	if has_kit(p, "cutter") and g.scene == "job":
+		for i in w.windows.size():
+			var wi: Dictionary = w.windows[i]
+			if not wi.broken:
+				var q: Vector2 = p.pos.clamp(wi.rect.position, wi.rect.end)
+				if q.distance_to(p.pos) < .75:
+					tries.append(["win", i, wi.rect.get_center().lerp(q, .6), q.distance_to(p.pos) + .3])
 	for i in w.objs.size():
 		var o: Dictionary = w.objs[i]
 		if o.gone or absf(o.pos.x - p.pos.x) > 8. or absf(o.pos.y - p.pos.y) > 4.:
@@ -75,9 +101,20 @@ func options(p: Dictionary, type: String, i: int) -> Array:
 			return [["take", "TAKE THE " + D.WEAPONS[w].name, .0, false]]
 		"door":
 			return door_options(p, g.world.doors[i])
+		"win":
+			return [["cutwin", "CUT A WAY IN", .0, true, {"k": "cut"}]]
 		"obj":
 			return den_options(p, g.world.objs[i]) if g.scene == "den" else obj_options(p, g.world.objs[i])
 	return []
+
+func has_kit(p: Dictionary, k: String) -> bool:
+	return k in p.get("kit", [])
+
+func stands_open(d: Dictionary) -> bool:
+	return not d.slide and not d.locked and not d.broken and d.mat == "wood" and absf(d.ang) > .5 and d.get("closing", 0.) <= 0.
+
+func need(txt: String) -> Array:
+	return ["", txt, 0., false]
 
 func demand(n: Dictionary) -> Array:
 	# what a frightened member of staff can still do for you
@@ -107,22 +144,35 @@ func door_options(p: Dictionary, d: Dictionary) -> Array:
 	var bar: bool = p.w == "crowbar"
 	if d.lock == "never":
 		return []
+	if stands_open(d):
+		return [["close", "CLOSE THE DOOR", .0, false]]
+	if not d.locked:
+		return []
 	if d.lock == "vault":
+		var out := []
 		if g.known.has("code"):
-			return [["code", "PUNCH IN THE CODE", 1.4, true]]
-		return [["crack", "CRACK THE VAULT", 20., true]]
+			out.append(["code", "PUNCH IN THE CODE", 1.4, true])
+		if has_kit(p, "drill"):
+			out.append(["crack", "DRILL THE LOCK", .0, true, {"k": "drill", "len": 7.}])
+		return out if not out.is_empty() else [need("VAULT. NEEDS THE CODE, A DRILL OR A BANG")]
 	if d.lock == "roller":
-		return [["", "ROLLER DOOR. THE SWITCH IS INSIDE.", 0., false]]
+		return [["cutopen", "CUT THE SHUTTER", .0, true, {"k": "grind", "len": 5.}]] if has_kit(p, "grinder") else [need("SHUTTER. SWITCH IS INSIDE, OR BRING A GRINDER")]
 	if d.lock == "mag":
 		var out := [["buzz", "RING THE BUZZER", .5, false]]
 		if bar:
-			out.append(["prise", "PRY IT", 2.2, true])
+			out.append(["prise", "PRY IT", .0, true, {"k": "prise", "n": 3}])
 		return out
 	if p.keys.has(d.key):
 		return [["key", "UNLOCK", .25, false]]
 	if d.latch == "in" and g.world.inside_of(d, p.pos):
 		return [["latch", "PUSH THE BAR", .15, false]]
-	return [["prise", "PRY IT OPEN", 1.1, true] if bar else ["pick", "PICK THE LOCK", 3.0, true], ["kick", "KICK IT", .0, true]]
+	var steel: bool = d.mat == "steel"
+	var first: Array = need("LOCKED")
+	if bar:
+		first = ["prise", "PRY IT OPEN", .0, true, {"k": "prise", "n": 3 if steel else 2}]
+	elif has_kit(p, "picks") or has_kit(p, "propicks"):
+		first = ["pick", "PICK THE LOCK", .0, true, {"k": "pick", "lv": 1 if steel else 0, "pro": has_kit(p, "propicks")}]
+	return [first, ["cutopen", "CUT THE HINGES", .0, true, {"k": "grind", "len": 3.2}] if steel and has_kit(p, "grinder") else ["kick", "KICK IT", .0, true]]
 
 func obj_options(p: Dictionary, o: Dictionary) -> Array:
 	var b: String = o.base
@@ -145,8 +195,18 @@ func obj_options(p: Dictionary, o: Dictionary) -> Array:
 		"safe":
 			if o.st != "":
 				return []
-			return [["code", "USE THE CODE", 1.1, true] if g.known.has("code") else ["crack", "CRACK IT BY EAR", 11., true], ["lift", "CARRY THE WHOLE THING", 1.4, true]]
-		"atm": return [["prise", "PRY IT OPEN", 4.5, true]] if bar else [["", "SHOOT IT, BLOW IT OR FIND A CROWBAR", 0., false]]
+			var lift := ["lift", "CARRY THE WHOLE THING", 1.4, true]
+			if g.known.has("code"):
+				return [["code", "USE THE CODE", 1.1, true], lift]
+			if has_kit(p, "stetho"):
+				return [["crack", "CRACK IT BY EAR", .0, true, {"k": "dial"}], lift]
+			if has_kit(p, "drill"):
+				return [["drillsafe", "DRILL IT", .0, true, {"k": "drill", "len": 4.5}], lift]
+			return [lift, need("OPENING IT TAKES THE CODE, A STETHOSCOPE OR A DRILL")]
+		"atm":
+			if bar:
+				return [["prise", "PRY IT OPEN", .0, true, {"k": "prise", "n": 4}]]
+			return [["cutatm", "CUT IT OPEN", .0, true, {"k": "grind", "len": 4.}]] if has_kit(p, "grinder") else [need("SHOOT IT, BLOW IT, OR BRING A CROWBAR OR GRINDER")]
 		"microwave": return [["micro", "PUT A FORK IN IT", .5, false]] if o.st == "" else []
 		"propane": return [["bottle", "TAKE A BOTTLE", .6, true]]
 		"bottle", "lootsafe": return [["lift", "PICK IT UP", .3, true]]
@@ -157,15 +217,20 @@ func obj_options(p: Dictionary, o: Dictionary) -> Array:
 		"cctv", "security": return [["tape", "WIPE THE TAPE", 1.8, true]] if not g.tally.tape else []
 		"lockers": return [["uniform", "PUT ON A UNIFORM", 1.1, false]] if not p.uniform else []
 		"vent": return [["vent", "CRAWL THROUGH", .8, true]]
-		"crown": return [["cut", "CUT THE GLASS", 4.5, true]]
+		"crown": return [["cut", "CUT THE GLASS", .0, true, {"k": "cut"}]] if has_kit(p, "cutter") else [need("ALARMED GLASS. NEEDS A CUTTER, OR JUST SMASH IT")]
 		"guitars": return [["guitar", "TAKE ONE DOWN", .3, true]] if not ("guitar" in p.own) else []
 		"drumkit": return [["drums", "HIT SOMETHING", .0, false]]
-		"deposit": return [["drill", "DRILL THE BOXES", 2.4 if bar else 4.0, true]] if o.st == "" else []
+		"deposit":
+			if o.st != "":
+				return []
+			return [["drill", "DRILL THE BOXES", .0, true, {"k": "drill", "len": 2.4}]] if has_kit(p, "drill") else [need("DEPOSIT BOXES. NEEDS A DRILL")]
 		"exec_desk": return [["note", "SEARCH THE DESK", 1.3, true]] if o.st == "" else []
 		"desk": return [["deskkeys", "SEARCH THE DESK", 1.2, true]] if o.st == "" else []
 		"roller_switch": return [["roller", "OPEN THE LOADING DOOR", .3, true]] if o.st == "" else []
 	if b.begins_with("case_"):
-		return [["cut", "UNLOCK THE CASE", .7, true] if p.keys.has("pawn keys") else ["cut", "CUT THE GLASS", 2.8, true]]
+		if p.keys.has("pawn keys"):
+			return [["cut", "UNLOCK THE CASE", .7, true]]
+		return [["cut", "CUT THE GLASS", .0, true, {"k": "cut"}]] if has_kit(p, "cutter") else [need("ALARMED GLASS. NEEDS A CUTTER, OR JUST SMASH IT")]
 	if b.begins_with("painting"):
 		return [["art", "TAKE IT OFF THE WALL", .9, true]]
 	if b.begins_with("amp"):
@@ -175,16 +240,18 @@ func obj_options(p: Dictionary, o: Dictionary) -> Array:
 	if (b.begins_with("gold") or b.begins_with("cash")) and o.n > 0:
 		return [["bar", "GRAB A BAR" if b.begins_with("gold") else "GRAB A BRICK OF CASH", .38, true]]
 	if o.src.get("ram", false) and o.st == "":
-		return [["ram", "HOT-WIRE IT", 1.5, true]]
+		return [["ram", "HOT-WIRE IT", .0, true, {"k": "wires"}]]
 	return []
 
 func den_options(_p: Dictionary, o: Dictionary) -> Array:
 	var b: String = o.base
 	match b:
-		"planning", "getaway": return [["board", "PICK A JOB", .0, false]]
+		"planning": return [["board", "PICK A JOB", .0, false]]
+		"getaway": return [["board", "PICK A JOB", .0, false], ["paint", "PAINT SHOP", .0, false]]
+		"roller_switch": return [["reset", "SET UP THE TARGETS", .0, false]]
 		"gunrack", "workbench": return [["rack", "GUNS AND GEAR", .0, false]]
 		"ammobox": return [["rack", "GUNS AND GEAR", .0, false]]
-		"wardrobe": return [["coat", "CHANGE COAT", .0, false]]
+		"wardrobe": return [["coat", "CHANGE CLOTHES", .0, false]]
 		"maskshelf": return [["masks", "PICK A MASK", .0, false]]
 		"records": return [["records", "THE RECORD SO FAR", .0, false]]
 		"radio": return [["radio", "CALL THE CREW", .0, false]]
@@ -198,6 +265,9 @@ func den_options(_p: Dictionary, o: Dictionary) -> Array:
 
 # ---------------------------------------------------------------- holding the key
 func drive(p: Dictionary, inp: Dictionary, dt: float) -> void:
+	if game != null:
+		play_game(p, inp, dt)
+		return
 	if not p.vault.is_empty() or p.dive > 0. or g.menu != "":
 		target = {}
 		p.use_t = 0.
@@ -231,6 +301,10 @@ func drive(p: Dictionary, inp: Dictionary, dt: float) -> void:
 		if fresh:
 			g.snd("uino", p.pos, .6, true)
 		return
+	if op.size() > 4:
+		if fresh:
+			start_game(p, key, op)
+		return
 	if p.use_key != key:
 		# a new press, or the next bar from the same pile
 		if not fresh and not (p.get("chain", "") == key):
@@ -250,9 +324,8 @@ func drive(p: Dictionary, inp: Dictionary, dt: float) -> void:
 		p.crime = maxf(p.crime, .35)
 	if p.use_tick <= 0. and op[2] > .6:
 		p.use_tick = .42
-		var loud := 4.5 if op[0] in ["drill", "prise"] else 2.2
-		g.snd("drill" if op[0] == "drill" else ("thud" if op[0] == "prise" else "pick"), p.pos, .5, true)
-		g.noise(p.pos, loud, "thud", p.slot)
+		g.snd("pick", p.pos, .5, true)
+		g.noise(p.pos, 2.2, "thud", p.slot)
 	if p.use_t >= op[2]:
 		p.use_t = 0.
 		p.use_key = ""
@@ -262,15 +335,106 @@ func drive(p: Dictionary, inp: Dictionary, dt: float) -> void:
 			p.done_key = key
 		do_use(p, target.type, target.i, op[0])
 
+# ---------------------------------------------------------------- the hands-on jobs
+func start_game(p: Dictionary, key: String, op: Array) -> void:
+	game = saved.get(key)
+	if game == null:
+		game = Games.new(op[4].k, op[4])
+	game.still = false
+	game.still_t = 0.
+	game.armed = false
+	game_key = key
+	game_op = op
+	game_tg = target
+	game_t = 0.
+	p.use_t = maxf(.01, game.prog)
+	p.use_need = 1.
+	p.use_txt = op[1]
+	p.vel = Vector2.ZERO
+	g.snd("bag", p.pos, .5, true)
+
+func stop_game(p: Dictionary) -> void:
+	if game == null:
+		return
+	if game.prog > .02 and game.kind != "prise" and game.kind != "wires":
+		saved[game_key] = game
+	game = null
+	p.use_t = 0.
+	p.use_key = ""
+	p.done_key = ""
+
+func play_game(p: Dictionary, inp: Dictionary, dt: float) -> void:
+	target = game_tg
+	game_t -= dt
+	var mv: Vector2 = inp.get("mv", Vector2.ZERO)
+	game.still_t += dt
+	if mv.length() < .3:
+		game.still = true
+	# anything that would take your hands off it stops it: a hit, a dive, a gun, walking away
+	var walk: bool = mv.length() > .5 and (game.still or game.still_t > .45) and not game.steers() and not (game.kind == "cut" and inp.get("pad", false))
+	if p.use_t <= 0. or p.dead or p.dive > 0. or g.menu != "" or g.over != "" or inp.get("cancel", false) or walk:
+		stop_game(p)
+		return
+	if game_t <= 0.:
+		game_t = .4
+		if not options(p, game_tg.type, game_tg.i).any(func(o): return o[0] == game_op[0]):
+			game = null                  # a friend got there first
+			p.use_t = 0.
+			return
+	var got: Array = game.step(dt, inp)
+	p.use_t = clampf(game.prog, .01, 1.)
+	if game_op[3] and g.scene == "job":
+		p.crime = maxf(p.crime, .35)
+	p.use_tick = p.get("use_tick", 0.) - dt
+	for e in got:
+		match e:
+			"tick":
+				g.snd("tick", p.pos, .25 + game.near * .75, true)
+			"work":
+				if p.use_tick <= 0.:
+					var k: String = {"drill": "drill", "grind": "grind"}.get(game.kind, "scrape")
+					p.use_tick = .42 if k != "scrape" else .24
+					g.loud(k, p.pos, .6 if k != "scrape" else .35)
+					g.noise(p.pos, {"drill": 6.5, "grind": 11.}.get(k, 1.6), "thud", p.slot)
+					if k == "grind":
+						g.fx_all("spark", game_tg.pos + Vector2(0, .1), Vector2(g.rng.randf_range(-1., 1.), .6), 3)
+			"set":
+				g.loud("set" if game.kind != "prise" else "crunch", p.pos, .5)
+				g.noise(p.pos, 5. if game.kind == "prise" else 1.4, "thud", p.slot)
+				g.pad.rumble(.5, 0., .07)
+			"slip":
+				g.loud({"cut": "glass1", "wires": "zap", "pick": "locked"}.get(game.kind, "jam"), p.pos, .55)
+				g.noise(p.pos, {"pick": 3.5, "dial": 2., "wires": 3., "cut": 5.}.get(game.kind, 8.), "thud", p.slot)
+				g.pad.rumble(.3, .8, .16)
+				if p.slot == g.me and g.bot.is_empty():
+					g.kick += Vector2(2., 0)
+			"break":
+				var tg := game_tg
+				game = null
+				p.use_t = 0.
+				do_use(p, tg.type, tg.i, "shatter")
+				return
+			"done":
+				var tg := game_tg
+				var id: String = game_op[0]
+				saved.erase(game_key)
+				p.done_key = game_key
+				p.use_key = ""
+				game = null
+				p.use_t = 0.
+				do_use(p, tg.type, tg.i, id)
+				return
+
 func do_use(p: Dictionary, type: String, i: int, id: String) -> void:
-	if g.scene == "den" and type == "obj":
+	if g.scene == "den" and type == "obj" and id != "reset":
 		den_use(p, i, id)
 		return
 	if id == "vent":
 		g.snd("crash", p.pos, .25, true)
 	if g.net.is_client():
-		if id == "drag":
-			p.drag = i if p.drag != i else -1
+		if id == "drag" or id == "haul":
+			var who: int = i + (HAUL if id == "haul" else 0)
+			p.drag = who if p.drag != who else -1
 			return
 		if id == "stow":
 			g.net.act("stow", [p.bag])
@@ -290,7 +454,18 @@ func host_use(p: Dictionary, type: String, i: int, id: String) -> void:
 	var pos: Vector2 = p.pos if p.slot == g.me else p.net_pos
 	match type:
 		"crew":
-			g.ev("revive", [i])
+			if id == "haul":
+				g.ev("grant", [p.slot, "drag", HAUL + i])
+			else:
+				g.ev("revive", [i])
+		"win":
+			if not g.world.windows[i].broken:
+				if id == "shatter":
+					g.combat.window_hit(i, 99., pos)
+				else:
+					g.ev("win", [i])
+					g.sound("scrape", g.world.windows[i].rect.get_center(), .8)
+					g.way("cutwin")
 		"weap":
 			if g.weaps.has(i):
 				var w: Dictionary = g.weaps[i]
@@ -389,6 +564,18 @@ func use_door(p: Dictionary, i: int, id: String, pos: Vector2) -> void:
 	var d: Dictionary = g.world.doors[i]
 	var c: Vector2 = d.rect.get_center()
 	match id:
+		"close":
+			if stands_open(d):
+				g.ev("shutdoor", [i])
+		"cutopen":
+			if d.lock == "roller":
+				g.set_door(i, false, false, 1.)
+				g.way("grind")
+			else:
+				g.set_door(i, false, true)
+			g.sound("slam", c, .8)
+			g.noise(c, 9., "thud", p.slot)
+			g.fx("spark", c, Vector2.ZERO, 14)
 		"key", "latch", "pick":
 			g.set_door(i, false)
 			g.sound("unlock", c, .8)
@@ -481,7 +668,11 @@ func use_obj(p: Dictionary, i: int, id: String, pos: Vector2) -> void:
 			g.set_obj(i, o.k, o.st)
 			g.add_item("snack", c + Vector2(0, o.d * .5 + .25), 0., Vector2(0, .6))
 			g.sound("thud", c, .4)
-		"code", "crack":
+		"shatter":
+			g.combat.obj_hit(i, 99., c, Vector2(0, 1), p)
+		"reset":
+			reset_range()
+		"code", "crack", "drillsafe":
 			open_safe(i)
 			if id == "crack":
 				g.way("crack")
@@ -490,7 +681,7 @@ func use_obj(p: Dictionary, i: int, id: String, pos: Vector2) -> void:
 			var v: int = worth(o) if o.base == "safe" else int(o.n)
 			g.ev("obj", [i, o.k, o.hp, true, 0, "x"])
 			g.ev("grant", [p.slot, "heavy", [k, v]])
-		"prise":
+		"prise", "cutatm":
 			o.hp = 0.
 			g.combat.wreck(i, Vector2(0, 1), p)
 		"micro":
@@ -589,7 +780,13 @@ func open_roller() -> void:
 # ---------------------------------------------------------------- slow things that run on their own
 func step(dt: float) -> void:
 	for p in g.players:
-		if p.drag >= 0:
+		if p.drag >= HAUL:
+			var q: Dictionary = g.by_slot(p.drag - HAUL)
+			if q.is_empty() or not q.dead:
+				p.drag = -1
+			elif q.slot == g.me and q.pos.distance_to(p.pos) > .7:
+				q.pos = q.pos.lerp(p.pos, minf(1., dt * 5.))      # everybody moves their own body
+		elif p.drag >= 0:
 			var n: Dictionary = g.npcs.by_id(p.drag)
 			if n.is_empty() or g.npcs.upright(n):
 				p.drag = -1
@@ -603,11 +800,8 @@ func step(dt: float) -> void:
 			g.sound("phone", ring.pos, .9)
 		if ring.t <= 0.:
 			ring = {}
-	if g.world.fire:
-		bell_t -= dt
-		if bell_t <= 0. and g.job_t < 600.:
-			bell_t = .5
-			g.snd("firebell", g.world.rooms[0].rect.get_center(), .5)
+	if g.scene == "den":
+		watch_range(dt)
 	if g.net.is_client():
 		return
 	for t in timers.duplicate():
@@ -629,10 +823,6 @@ func step(dt: float) -> void:
 				var d: Dictionary = g.world.doors[t[1]]
 				if not d.broken and g.world.shut(d) and g.heat == 0:
 					g.set_door(t[1], true)
-			"radio", "button":
-				var n: Dictionary = g.npcs.by_id(t[1])
-				if not n.is_empty() and g.npcs.upright(n) and n.state != "hands":
-					g.call_police("THE GUARD RADIOED IT IN." if t[2] == "radio" else "PANIC BUTTON.")
 			"amp":
 				var c: Vector2 = g.world.ocentre(g.world.objs[t[1]])
 				g.noise(c, 15., "coin", -1)
@@ -710,10 +900,52 @@ func move_truck(t: Dictionary, dt: float) -> void:
 			t.ran["p%d" % p.slot] = true
 			g.ev("hit", [p.slot, 2, Vector2(t.dir, 0)])
 
+# ---------------------------------------------------------------- the range
+func targets() -> Array:
+	var out := []
+	for i in g.world.objs.size():
+		if g.world.objs[i].base == "target":
+			out.append(i)
+	return out
+
+func reset_range() -> void:
+	for i in targets():
+		var o: Dictionary = g.world.objs[i]
+		o.hp = 1.
+		g.ev("obj", [i, "target", 1., false, 0, ""])
+	g.sound("thud", g.world.ocentre(g.world.objs[targets()[0]]), .7)
+	range_t = -1.
+
+# The clock starts when the first one falls. Five seconds after the last, they stand themselves up.
+func watch_range(dt: float) -> void:
+	if g.net.is_client():
+		return
+	var all := targets()
+	var down: int = all.filter(func(i): return g.world.objs[i].st == "x").size()
+	if down == 0:
+		range_t = -1.
+		return
+	if range_t < 0. and range_t > -2.:
+		range_t = 0.
+	if down < all.size():
+		range_t += dt
+	elif range_t >= 0.:
+		var best := float(g.save.get("range", 0.))
+		var new: bool = best <= 0. or range_t < best
+		if new:
+			g.save.range = range_t
+			g.store()
+		g.ev("toast", ["ALL %d IN %.2f SECONDS.%s" % [all.size(), range_t, " BEST YET." if new else " BEST IS %.2f." % best], "8fe08a"])
+		range_t = -7.
+	else:
+		range_t += dt
+		if range_t > -2.:
+			reset_range()
+
 # ---------------------------------------------------------------- the hideout
 func den_use(p: Dictionary, i: int, id: String) -> void:
 	match id:
-		"board", "rack", "coat", "masks", "records", "radio":
+		"board", "rack", "coat", "masks", "records", "radio", "paint":
 			g.menu = id
 			g.snd("ui", p.pos, .7, true)
 		"juke":

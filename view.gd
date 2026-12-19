@@ -56,6 +56,7 @@ var prev_cam := Vector2.ZERO
 var last_cam := Vector2.ZERO
 var rng := RandomNumberGenerator.new()
 var white := 0.
+var blind := 0.
 var t := 0.
 var eye := Vector2.ZERO
 
@@ -171,6 +172,8 @@ func build() -> void:
 		d.clear()
 	for a in [parts, stamps, flashes, tracers, puffs, lnodes, lqueue]:
 		a.clear()
+	white = 0.
+	blind = 0.
 	root = Node2D.new()
 	vw.add_child(root)
 	ground = Sprite2D.new()
@@ -351,11 +354,16 @@ func wall_gone(i: int) -> void:
 
 func window_gone(i: int) -> void:
 	var w: Dictionary = g.world.windows[i]
+	if win_nodes.has(i):
+		win_nodes[i].queue_redraw()
 	var c: Vector2 = w.rect.get_center()
 	for k in 26:
 		var p := Vector2(rng.randf_range(w.rect.position.x, w.rect.end.x), rng.randf_range(w.rect.position.y, w.rect.end.y))
 		spawn(p, Vector2.from_angle(rng.randf() * TAU) * rng.randf_range(.5, 3.4), rng.randf_range(4, 16), Color(["bff4f0", "e8ffff", "7fc8d0"][k % 3]), 1 + k % 2, true)
 	flashes.append({"pos": c, "r": 1.2, "col": Color("bfeaff"), "e": .25, "t": .08, "T": .08})
+
+func dazzle(k: float) -> void:
+	blind = maxf(blind, clampf(k, 0., 1.1))
 
 # ---------------------------------------------------------------- light
 func occluders() -> void:
@@ -499,6 +507,8 @@ func draw_dyn(c: Node2D) -> void:
 	for ch in g.combat.charges:
 		if ch.beep > .1:
 			c.draw_texture_rect(glowtex, Rect2(ch.pos * PX - Vector2(26, 26), Vector2(52, 52)), false, Color(.9, .1, .1))
+	if g.jam_t > 0. and fmod(t * 2.4, 1.) < .5:
+		c.draw_texture_rect(glowtex, Rect2(g.jam_at * PX - Vector2(28, 28), Vector2(56, 56)), false, Color(.25, .85, .95))
 
 func beacon(c: Node2D, pos: Vector2) -> void:
 	var at := (pos + Vector2(2.3, .95)) * PX
@@ -588,7 +598,8 @@ func _process(dt: float) -> void:
 	vw.canvas_transform = tr
 	vv.canvas_transform = tr
 	vl.canvas_transform = Transform2D(0., Vector2(.5, .5), 0., -origin * .5)
-	g.mouse = (get_window().get_mouse_position() - scr_off) / scale_px / PX + origin / PX
+	if not g.pad.on:
+		g.mouse = (get_window().get_mouse_position() - scr_off) / scale_px / PX + origin / PX
 	# doors and walls changed
 	if occ_v != g.world.solid_version:
 		occ_v = g.world.solid_version
@@ -645,6 +656,7 @@ func _process(dt: float) -> void:
 		stamp.queue_redraw()
 		vd.render_target_update_mode = SubViewport.UPDATE_ONCE
 	white = maxf(0., white - dt * 5.)
+	blind = maxf(0., blind - dt * .48)
 	var red: float = g.hud.red if g.hud != null else 0.
 	comp.set_shader_parameter("world_t", vw.get_texture())
 	comp.set_shader_parameter("light_t", vl.get_texture())
@@ -653,8 +665,8 @@ func _process(dt: float) -> void:
 	comp.set_shader_parameter("t", t)
 	comp.set_shader_parameter("hurt", red * .7 + (.22 if me.hp == 1 and g.scene == "job" and not me.dead else 0.) * (.7 + .3 * sin(t * 5.)))
 	comp.set_shader_parameter("grey", 1. if g.over == "dead" else (.55 if g.wheel else 0.))
-	comp.set_shader_parameter("flash", white)
-	comp.set_shader_parameter("alarm", maxf(0., sin(t * 6.)) * .5 if g.heat >= 2 and g.over == "" and g.scene == "job" and g.wave == 0 else 0.)
+	comp.set_shader_parameter("flash", maxf(white, clampf(blind, 0., 1.)))
+	comp.set_shader_parameter("alarm", maxf(0., sin(t * 6.)) * .5 if g.heat >= 2 and g.over == "" and g.scene == "job" and g.wave == 0 and g.alarm_kind in ["loud", "fire"] else 0.)
 
 # Anything tall you are standing behind goes glassy, so you never lose yourself.
 func fade_tall(me: Dictionary) -> void:
@@ -782,7 +794,10 @@ func draw_gun(c: Node2D, p: Dictionary, k: String, at: Vector2, ang: float) -> v
 	if p.get("pump", 0.) > 0.:
 		reach -= 1.5
 	reach -= p.get("recoil", 0.)
-	spr(c, k, hand + Vector2(cos(a) * reach, sin(a) * reach * .8), snappedf(a, PI / 24.), cos(a) < 0.)
+	var tint := Color.WHITE
+	if p.has("slot") and D.WEAPONS[p.w].has("mag"):
+		tint = Color(D.FINISH[clampi(int(p.get("finish", 0)), 0, D.FINISH.size() - 1)][1])
+	spr(c, k, hand + Vector2(cos(a) * reach, sin(a) * reach * .8), snappedf(a, PI / 24.), cos(a) < 0., tint)
 
 # ---------------------------------------------------------------- doors and glass
 func draw_door(c: Fig) -> void:
@@ -871,7 +886,10 @@ func draw_window(c: Fig) -> void:
 				c.draw_line(q, q + Vector2(cos(a), sin(a) * .8) * (4. + fmod(a * 5., 5.)), Color(1, 1, 1, .7), 1.)
 	else:
 		if w.broken:
-			c.draw_rect(Rect2(5, -sz.y, 2, sz.y), Color(INK, .5))
+			c.draw_rect(Rect2(3, -sz.y, 6, 2), INK)
+			c.draw_rect(Rect2(3, -2, 6, 2), INK)
+			c.draw_colored_polygon(PackedVector2Array([Vector2(4, -sz.y + 2), Vector2(8, -sz.y + 2), Vector2(6, -sz.y + 7)]), Color(.7, .97, .97, .55))
+			c.draw_colored_polygon(PackedVector2Array([Vector2(4, -2), Vector2(8, -2), Vector2(5, -7)]), Color(.7, .97, .97, .55))
 			return
 		c.draw_rect(Rect2(2, -sz.y, 8, sz.y), INK)
 		c.draw_rect(Rect2(3, -sz.y + 1, 6, sz.y - 2), Color("6fb8c4"))
@@ -886,12 +904,19 @@ func draw_under(c: Node2D) -> void:
 		if any and g.over == "":
 			var a := .35 + .25 * sin(t * 4.)
 			dashed(c, Rect2(ex.position * PX, ex.size * PX).grow(2), Color(1., .86, .35, a))
-		if w.power:
+		if w.power and g.jam_t <= 0.:
 			for i in g.npcs.cams:
 				var o: Dictionary = w.objs[i]
 				if o.st == "x":
 					continue
 				cone(c, o.pos + Vector2(.27, .3), g.npcs.cam_angle(o))
+	if g.jam_t > 0.:
+		var jp: Vector2 = (g.jam_at * PX).round()
+		spr(c, "h_jam", jp)
+		c.draw_set_transform(Vector2.ZERO)
+		for k in 2:
+			var u := fmod(t * .9 + k * .5, 1.)
+			c.draw_arc(jp, 6. + u * 34., 0., TAU, 24, Color(.45, .92, 1., (1. - u) * .45), 1.)
 	for id in g.items:
 		var it: Dictionary = g.items[id]
 		c.draw_rect(Rect2((it.pos * PX).round() + Vector2(-3, 1), Vector2(6, 2)), Color(0, 0, 0, .35))
@@ -954,7 +979,7 @@ func draw_over(c: Node2D) -> void:
 	for q in g.combat.throws:
 		var u: float = minf(1., q.t / q.T)
 		var at: Vector2 = q.a.lerp(q.b, u) * PX + Vector2(0, -8 - sin(u * PI) * 16.)
-		var k: String = {"coin": "h_coin", "smoke": "h_smoke", "c4": "h_c4"}.get(q.k, "")
+		var k: String = {"coin": "h_coin", "smoke": "h_smoke", "flash": "h_flash", "jam": "h_jam", "c4": "h_c4"}.get(q.k, "")
 		if k == "":
 			var a: PackedStringArray = q.k.split(":")
 			k = D.WEAPONS[a[1]].held if a[0] == "w" else a[1]
@@ -986,13 +1011,26 @@ func draw_over(c: Node2D) -> void:
 		c.draw_rect(Rect2(at - Vector2(1, 1), Vector2(3, 3)), em(Color("fff0c0")))
 	for q in g.npcs.cruisers:
 		if not q.done:
-			var m: Array = g.world.meta["cruiser"]
-			c.draw_set_transform(Vector2(q.pos.x * PX + (m[6] if q.flip else 0), q.pos.y * PX).round(), 0., Vector2(-1 if q.flip else 1, 1))
+			var m: Array = g.world.meta["cruiser_l" if q.flip else "cruiser"]
+			c.draw_set_transform((q.pos * PX).round())
 			c.draw_texture_rect_region(atlas, Rect2(-m[4], -m[5], m[2], m[3]), Rect2(m[0], m[1], m[2], m[3]))
 			c.draw_set_transform(Vector2.ZERO)
 	for o in g.world.objs:
 		if o.base == "cruiser" and not o.gone:
 			lightbar(c, o.pos)
+	if g.scene == "job" and g.world.power and g.jam_t <= 0.:
+		var led := fmod(t * 1.8, 1.) < .55
+		var col := em(Color("ff3248")) if led else Color("5a1420")
+		for o in g.world.objs:
+			if not o.gone and o.st == "" and (String(o.base).begins_with("case_") or o.base == "crown"):
+				c.draw_rect(Rect2((o.pos * PX).round() + Vector2(2, -o.h + 2), Vector2(2, 2)), col)
+		if g.world.name == "pawn":
+			for wi in g.world.windows:
+				if not wi.broken:
+					c.draw_rect(Rect2((wi.rect.position * PX).round() + Vector2(3, -8), Vector2(2, 2)), col)
+			for dr in g.world.doors:
+				if not dr.broken and dr.lock == "mag":
+					c.draw_rect(Rect2((dr.rect.position * PX).round() + Vector2(2, -16), Vector2(2, 2)), col)
 	for q in g.npcs.cruisers:
 		if not q.done:
 			lightbar(c, q.pos)
@@ -1140,6 +1178,11 @@ func fx(kind: String, pos: Vector2, dir: Vector2, n: int, extra = null) -> void:
 			w.cracks.append(Vector2((pos.x - w.rect.position.x) * PX, -10.))
 			win_nodes[int(extra)].queue_redraw()
 			burst("glass", pos, Vector2.ZERO, 4)
+		"flash":
+			flashes.append({"pos": pos, "r": 8., "col": Color("eef8ff"), "e": 2.4, "t": .26, "T": .26})
+			puffs.append({"pos": pos + Vector2(0, -.3), "vel": Vector2(0, -.3), "r": .45, "t": .35, "T": .35, "hot": true})
+			for k in 20:
+				spawn(pos, Vector2.from_angle(rng.randf() * TAU) * rng.randf_range(2., 9.), rng.randf_range(8, 30), Color("ffffff"), 1, false, true, .25)
 		"boom":
 			var r := float(extra)
 			white = .34

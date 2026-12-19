@@ -103,6 +103,40 @@ def effects():
     save("win", mix(*[at(ring((f, f * 2, f * 3), .9, 4) * .6, i * .09) for i, f in enumerate((392, 494, 587, 784, 988))]), .45); save("lose", mix(*[at(ring((f, f * 1.5), 1.0, 3.5, .02), i * .2) for i, f in enumerate((294, 277, 220, 147))]), .45); save("stinger", sat(mix(sweep(1.1, 70, 38, 4) * dec(1.1, 3), *[ring((f,), 1.1, 2.5, .01) * .35 for f in (147, 155.6, 220, 311)]), 1.8), .7)
 
 
+def second_pass():
+    """After the first co-op night: rain that doesn't boil, an alarm you can stand next to, and a sound for every tool."""
+    global rng
+    rng = np.random.default_rng(21)
+    # rain is soft broadband hiss with slow breathing. No single drops: indoors they sounded like a boiling pan.
+    n = noise(6.5); body = lp(hp(n, 260, 1), 2600, 1) + .35 * lp(hp(noise(6.5), 900, 1), 6000, 1)
+    L = int(6 * R); c = int(.5 * R); loop = body[:L].copy(); w = np.linspace(0, 1, c); loop[:c] = loop[:c] * np.sqrt(w) + body[L:L + c] * np.sqrt(1 - w)
+    save("rain", loop * (1 + .12 * np.sin(2 * np.pi * t(6.0) / 3.0)), .3, False)
+    # shop alarm: two round tones that meet at zero, so nothing clicks or buzzes
+    out = []
+    for f in (760, 620) * 3:
+        x = t(.4); k = round(f * .4) / .4
+        out.append((np.sin(2 * np.pi * k * x) + .18 * np.sin(4 * np.pi * k * x)) * np.minimum(1, np.minimum(x, .4 - x) * 60))
+    save("alarm", lp(np.concatenate(out), 2200), .3, False)
+    b = np.zeros(int(1.5 * R))
+    for k in range(18): put(b, ring((1480, 2210, 2960), .3, 15) * .5, k / 18, 1.5)
+    save("firebell", lp(b, 4200), .3, False)
+    # tools
+    x = t(.5); save("drill", lp(sat(np.sin(2 * np.pi * 96 * x) + .5 * np.sin(2 * np.pi * 192 * x + 1) + .35 * lp(noise(.5), 1800), 1.4), 2200) * (1 + .18 * np.sin(2 * np.pi * 24 * x)), .3)
+    save("grind", (bp(noise(.5), 1600, 5200) * .8 + .25 * np.sin(2 * np.pi * 410 * x + 2 * np.sin(2 * np.pi * 34 * x))) * np.minimum(1, np.minimum(x, .5 - x) * 40), .28)
+    save("scrape", bp(noise(.22), 2600, 6000) * np.sin(np.pi * t(.22) / .22) ** 2, .2)
+    save("tick", click(2100, .025, 190, .25), .22)
+    save("set", mix(click(1350, .05, 70, .3), at(ring((1760, 2640), .18, 22) * .5, .03)), .4)
+    save("jam", mix(click(240, .12, 30, .6), at(click(190, .14, 26, .6), .07), bp(noise(.2), 500, 1800) * dec(.2, 18) * .5), .5)
+    save("zap", hp(noise(.12), 2200) * (rng.random(int(.12 * R)) > .6) * dec(.12, 16), .35)
+    save("flash", room(sat(mix(sweep(.5, 260, 60, 22) * dec(.5, 10), hp(noise(.3), 900) * dec(.3, 22, .0004) * 1.6, at(np.sin(2 * np.pi * 3100 * t(1.1)) * dec(1.1, 3.2, .01) * .12, .05)), 2.4), .6, 8, .25), .9)
+    for i, f0 in enumerate((210, 260)):
+        y = np.zeros(int(.5 * R))
+        for d in (0, .21): k = bp(noise(.14), 350, 1900) * dec(.14, 22, .006) + .5 * np.sin(2 * np.pi * np.cumsum(f0 * (1 - .4 * t(.14) / .14)) / R) * dec(.14, 26, .006); q = int(d * R); y[q:q + len(k)] += k
+        save(f"cough{i}", lp(y, 2600), .35)
+    save("ping", mix(ring((1320, 2640), .25, 16), at(ring((1760, 3520), .3, 14), .07)), .3)
+    save("jamon", mix(*[at(np.sin(2 * np.pi * f * t(.09)) * dec(.09, 25, .004), i * .06) for i, f in enumerate((520, 700, 940, 700, 1180))]), .3)
+
+
 # ---- music. 104 bpm, 8 bars, two stems that stay in step so a job can turn loud mid-phrase.
 NOTE = {n: 440 * 2 ** ((i - 9) / 12) for i, n in enumerate("C C# D D# E F F# G G# A A# B".split())}
 def hz(n, o): return NOTE[n] * 2 ** (o - 4)
@@ -169,6 +203,7 @@ def den_calm(b, spb, roots, bars):
 if __name__ == "__main__":
     OUTD.mkdir(parents=True, exist_ok=True)
     effects()
+    second_pass()
     track("job", 108, [("E", 1), ("E", 1), ("G", 1), ("D", 1), ("E", 1), ("E", 1), ("C", 1), ("B", 0)], job_calm, job_loud)
     track("job2", 116, [("A", 0), ("A", 0), ("F", 0), ("G", 0), ("A", 0), ("A", 0), ("D", 1), ("E", 1)], job_calm, job_loud)
     track("den", 84, [("D", 1), ("A#", 0), ("G", 0), ("A", 0)], den_calm)

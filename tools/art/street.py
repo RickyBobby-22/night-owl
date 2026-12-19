@@ -324,7 +324,8 @@ def car(name, L, W, col, cab, kind="car", stripe=None):
 
 
 def vehicles():
-    car("getaway", 112, 46, "e0a020", (38, 66), stripe="241c2c")
+    for i, (c, st) in enumerate((("e0a020", "241c2c"), ("3a5fb4", "e8e2d2"), ("e0508c", "f6e8f0"), ("343444", "d8303c"), ("6fc8a8", "f2ead6"), ("e8e2d2", "e8602c"))):
+        car("getaway" + (f"_{i}" if i else ""), 112, 46, c, (38, 66), stripe=st)
     car("sedan0", 108, 43, "7a8498", (34, 64)); car("sedan1", 108, 43, "a8343c", (34, 64)); car("sedan2", 104, 42, "3c6f8c", (30, 60))
     v = car("van", 122, 49, "e6e2d4", (6, 88), "van")
     for x in range(16, 86, 12):
@@ -346,7 +347,11 @@ def vehicles():
     c.r(42, 1, 62, 1, "eef0f6"); c.r(42, 44, 62, 44, "c8ccd8")
     c.r(48, 5, 57, 40, OUT); c.r(49, 6, 56, 21, "b0202c"); c.r(49, 24, 56, 39, "2448b0"); c.r(49, 22, 56, 23, "d8dce6")
     c.r(51, 8, 54, 12, "ff7080"); c.r(51, 33, 54, 37, "78a0ff")
-    c.text(5, 20, "COP", "eef0f6")
+    left = c.copy("cruiser_l")
+    for k in ("img", "emi"):
+        getattr(left, k).paste(getattr(c, k).transpose(Image.FLIP_LEFT_RIGHT))
+    for q, x in ((c, 8), (left, 86)):
+        q.r(x - 2, 17, x + 20, 27, "eef0f6"); q.text(x + 4, 20, "COP", "1c2238")
 
 
 def register_all():

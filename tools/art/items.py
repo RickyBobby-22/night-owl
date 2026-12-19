@@ -36,7 +36,11 @@ def held():
     pix("h_pistol", ["lmmmmmk", "ddddddk", "bd.....", "bb....."], P, (1, 2))
     pix("h_silent", ["lmmmmkkkkkk", "dddddknnnnn", "kd.........", "kk........."], P, (1, 2))
     pix("h_revolver", [".wllllllw", "Bmwmdddd.", "BBmm.....", "bB......."], P, (1, 2))
-    pix("h_smg", ["..kmmmmmk....", "kkddddddkkkk.", "k..dk.dd.....", "...kk.dd.....", "......kk....."], P, (4, 2))
+    # a straight tube, a vented barrel shroud and the magazine in front of the grip
+    pix("h_smg", [".lmmmmmkkkkkk", ".dddddknknknk", "sd.dk........", "ss.dk........", "...kdk.......", "....kk......."], P, (1, 2))
+    pix("h_carbine", ["..kmmmmmk....", "kkddddddkkkk.", "k..dk.dd.....", "...kk.dd.....", "......kk....."], P, (4, 2))
+    pix("h_flash", [".kk.", "wlmk", "lnlk", "wlmk"], P, (1, 2))
+    pix("h_jam", ["k..k", "k..k", "dddd", "dGrd", "dddd"], P, (2, 3))
     pix("h_shotgun", ["....lmmmmmmmmmmw", "BBbmddBBBBdddddd", "BBb..b.bbbb.....", "bb.............."], P, (5, 1))
     pix("h_bat", ["........bBBBBBB.", "kkbbbbBBBBBBccBB", "kkbbbbbBBBBBBBBB", "........bbbbbbb."], P, (1, 1))
     pix("h_crowbar", ["rr............r.", "r..............r", "rrrrrrrrrrrrrrrr"], P, (4, 2))
@@ -55,7 +59,19 @@ def icons():
     pix("i_pistol", ["lllllllllllllllllm..", "mmmmmmmmmmmmmmmmmmk.", "mkmkmmmdddddddmmmmk.", "dddddddddddddddddd..", ".bBBddkkkddd........", ".bBBd.k..k..........", ".bBBd..kk...........", "bBBBk...............", "bBBB................", "kkkk................"], P)
     pix("i_silent", ["llllllllllllkkkkkkkkkkkkkk", "mmmmmmmmmmmmknnnnnnnnnnnnk", "mkmkmmddddmmksssssssssssk.", "ddddddddddddkkkkkkkkkkkkk.", ".kdddkkkdd................", ".kddd.k.k.................", ".kdd..kk..................", "kddd......................", "kddd......................", "kkkk......................"], P)
     pix("i_revolver", ["..w.llllllllllllllllw..", "..mllllllllllllllllllw.", ".mmmwlwlwmmmmmmmmmmmm..", "BBmmlwlwlmddddddddd....", "BBBmwlwlwm.............", "BBBBdkkkd..............", ".bBBd.k.k..............", ".bBBB.kk...............", "..bBBB.................", "..bbBB................."], P)
-    pix("i_smg", ["......kmmmmmmmmmmk........", "......mllllllllllmmk......", "kkkkkkddddddddddddddkkkkk.", "k....kddkdkdkdkdddddk.....", "k....kdddddddddddkk.......", "kkkkk..kdd...dddd.........", ".......kdd...dmmd.........", ".......kkk...dmmd.........", ".............dmmd.........", ".............dmmd.........", ".............kkkk........."], P)
+    pix("i_smg", ["...k.....................k", "..lllllllllllllmkkkkkkkkkk", ".kmmmmmmmmmmmmmmknnknnknnk", ".kmmmkkkkkkmmmmmmkkkkkkkkk", ".kddddddddddddddd.........", "..sssskkk.dmmmd...........", "..ssss..k.dmmmd...........", "..ssssskk.dmmmd...........", ".ssss......dmmmd..........", ".ssss......dmmmd..........", ".kkkk......dmmmd..........", "............dmmmd.........", "............kkkkk........."], P)
+    pix("i_flash", ["...lkk....", "..lllkkk..", "..kkkk.k..", ".wlllmk.k.", ".wnlnmk...", ".wlllmk...", ".wnlnmk...", ".wlllmk...", ".wnlnmk...", "..kkkk...."], P)
+    pix("i_jam", ["k.....k.....k.", "m.....m.....m.", "m.....m.....m.", "m.....m.....m.", "kkkkkkkkkkkkkk", "kssssssssssssk", "ksGGssmmmmmssk", "ksGGssnnnnnssk", "kssssssssssssk", "ksrrssmmmmmssk", "kkkkkkkkkkkkkk"], P)
+    # tools you own for good: they ride in your pockets and change what E offers
+    pix("i_picks", ["l..........m....", "ll.........mm...", ".l..........m...", ".l..l.......m...", ".l..l.......m...", ".l..l......mm...", "BBB.BB....BBB...", "bBb.bB....bBb...", "bBb.bB....bBb..."], P)
+    pix("i_propicks", ["kkkkkkkkkkkkkkkkkk", "kl.l.ll.l..l.ww..k", "kl.l..l.ll.l..w..k", "kl.l..l..l.ll.w..k", "kcccccccccccccccck", "kBbBbBbBbBbBbBbBbk", "kBbBbBbBbBbBbBbBbk", "kkkkkkkkkkkkkkkkkk"], P)
+    pix("i_cutter", ["..........ww..", ".........wllw.", "........rrww..", ".......rrr....", "......rrr.....", ".....rrr......", "..kkkkr.......", ".kmmmkk.......", "kmlllmk.......", "kmlllmk.......", ".kmmmk........", "..kkk........."], P)
+    pix("i_stetho", ["kk......kk..", "k........k..", "k........k..", "k........k..", ".k......k...", "..k....k....", "...kkkk.....", "....k.......", "....k...www.", "....kk.wlllw", "......kwlllw", "........www."], P)
+    pix("i_grinder", ["...kkk..............", "..kwwwk.............", ".kwlllwkkkkkkkkkkk..", ".wllmllwyyyyyyyyyyk.", ".wlmkmlwyyyyyyyyyyyk", ".wllmllwooooooooooyk", ".kwlllwkkkkkkkkkkkk.", "..kwwwk.....kk......", "...kkk......kk......"], P)
+    pix("i_drill", ["......yyyyyyyyyy....", "llllkkyyyyyyyyyyk...", "wwwwwkkyyyyykkkyk...", "llllkkooooooooook...", "......kkkkkkyyyk....", "...........kyyyk....", "...........kyyyk....", "..........kyyyk.....", ".........kkkkkkk....", ".........kssssskk...", ".........kkkkkkkk..."], P)
+    pix("i_bag", ["......kkkkkk......", ".....k......k.....", "..kkkkkkkkkkkkkk..", ".kssssssssssssssk.", "kssmmssssssssmmssk", "ksssmsssccsssmsssk", "ksssmsssccsssmsssk", "kssssssssssssssssk", ".kkkkkkkkkkkkkkkk."], P)
+    pix("i_shoes", ["..kkkk..........", "..ksssk.........", "..kssssk........", "..ksssskkkk.....", ".kssswswsssskk..", ".kssssssssssssk.", "keeeeeeeeeeeeeek", ".kkkkkkkkkkkkkk."], P)
+    pix("i_scanner", ["k.........", "k.........", "k.........", "kkkkkkkkk.", "kmmmmmmmk.", "kmGGGGGmk.", "kmGGGGGmk.", "kmmmmmmmk.", "kmkmkmkmk.", "kmmmmmmmk.", "kmkmkmkmk.", "kmmmmmmmk.", "kkkkkkkkk."], P)
     pix("i_shotgun", ["..........lllllllllllllllllllllw", ".....bmmmmmmmmmmmmmmmmmmmmmmmmmk", "BBBBBbmmwwwmddbBBBBBBBbdddddddd.", "BBBBBBbdddddd.bBcBcBcBb.........", "BBBBBb..kk.k..bbbbbbbbb.........", "bbbb.....kk.....................", "bb.............................."], P)
     pix("i_guitar", ["......oooo...ooo..........", ".....oyyyyoooyyyo.........", "....oyyyyyyyyyyyyo.....kkk", "....oyynnnyywwwbbbbbbbbbbk", "....oyynnnyywwwbbbbbbbbbbk", "....oyyyyyyyyyyyyo.....kkk", ".....oyyyyoooyyyo.........", "......oooo...ooo.........."], P)
     pix("i_smoke", ["...kll....", "..kkkkll..", "..mmmmkl..", ".gGGGGgl..", ".gGGGGg...", ".geeeeg...", ".gGGGGg...", ".gGGGGg...", ".gggggg...", "..gggg...."], P)
@@ -87,5 +103,33 @@ def loose():
     pix("car_hole", ["kkk", "knk", "kkk"], P, outline=False)
 
 
+def buttons():
+    """Xbox prompts: the four face buttons in their own colours, then shoulders, sticks, pad and the two small ones."""
+    dark, line, lit = "16161e", "8a93a6", "f2f4f8"
+    for k, c in (("a", "6fd04a"), ("b", "f0584a"), ("x", "4a9cf2"), ("y", "f8c832")):
+        s = S("b_" + k, 11, 11, 0, m=1, shadow=False)
+        s.el(0, 0, 10, 10, dark, c); s.text(4, 3, k.upper(), c)
+    for k in ("lb", "rb"):
+        s = S("b_" + k, 15, 11, 0, m=1, shadow=False)
+        s.r(1, 1, 13, 9, line); s.r(2, 2, 12, 8, dark); s.p(1 if k == "lb" else 13, 1, "00000000"); s.text(4, 3, k.upper(), lit)
+    for k in ("lt", "rt"):
+        s = S("b_" + k, 15, 11, 0, m=1, shadow=False)
+        s.poly([(4, 0), (10, 0), (13, 4), (13, 10), (1, 10), (1, 4)], dark, line); s.text(4, 4, k.upper(), lit)
+    for k in ("l", "r"):
+        s = S(f"b_{k}s", 11, 11, 0, m=1, shadow=False)
+        s.el(0, 0, 10, 10, dark, line); s.el(2, 2, 8, 8, "3a3e4c"); s.text(4, 3, k.upper(), lit)
+    for k, d in (("up", 0), ("right", 1), ("down", 2), ("left", 3)):
+        s = S("b_d" + k, 11, 11, 0, m=1, shadow=False)
+        s.r(3, 0, 7, 10, line); s.r(0, 3, 10, 7, line); s.r(4, 1, 6, 9, dark); s.r(1, 4, 9, 6, dark)
+        x, y = ((4, 1), (7, 4), (4, 7), (1, 4))[d]
+        s.r(x, y, x + 2, y + 2, lit)
+    s = S("b_view", 11, 11, 0, m=1, shadow=False)
+    s.el(0, 0, 10, 10, dark, line); s.r(3, 3, 6, 6, lit); s.r(4, 4, 5, 5, dark); s.r(5, 5, 8, 8, lit); s.r(6, 6, 7, 7, dark)
+    s = S("b_menu", 11, 11, 0, m=1, shadow=False)
+    s.el(0, 0, 10, 10, dark, line)
+    for y in (3, 5, 7):
+        s.r(3, y, 7, y, lit)
+
+
 def register_all():
-    held(); icons(); loose()
+    held(); icons(); loose(); buttons()

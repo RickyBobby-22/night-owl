@@ -22,14 +22,17 @@ The launcher is not code-signed, so Windows may warn you about it. Choose More i
 | C, Space | Get low, dive. Space also vaults counters and goes through glass |
 | V | Mask on or off |
 | G, X, R | Throw what you are holding, put it down, reload |
+| T / middle-click | Tag a person or spot for the crew |
 | Tab | The plan for this job and the ways you have found |
 | Esc, F11 | Menu, window |
 
+Xbox controllers work automatically in twin-stick mode (left stick moves, right stick aims, triggers aim and fire, LB opens the weapon wheel) with matching button prompts.
+
 ## The places
 
-- **Hideout.** The map picks a job. The gun wall sells weapons and supplies. The wardrobe changes your coat and the shelf beside it your mask. The range gives free ammo. Two boarded doors are kept for later rooms.
-- **Nite Owl.** One clerk with a shotgun under the counter, and a safe in the back office. 18 ways to find.
-- **Crown Pawn.** A buzzer door, two guards, alarmed cases and a vault. 20 ways to find.
+- **Hideout.** The map picks a job. The gun wall sells weapons, supplies, permanent tools and gun finishes. The wardrobe and mask shelf expand your look, and you can repaint the getaway car. The range gives free ammo and has a reset switch and timer. Two boarded doors are kept for later rooms.
+- **Nite Owl.** One clerk with a shotgun under the counter, and a safe in the back office. 20 ways to find.
+- **Crown Pawn.** A buzzer door, two guards, alarmed cases and a vault. 23 ways to find.
 
 If you die you lose that job's take and the supplies you brought. Banked money and bought weapons stay.
 
@@ -54,7 +57,7 @@ Steam play has not been tested between two PCs yet. Local network play has been 
 | Route tests and the two-process network check, about 20 s | `bash tools/check.sh` |
 | Staged pictures on a hidden desktop | `bash tools/shots.sh 1920x1080` |
 | Export the Windows build and test that build, about 50 s | `bash tools/release.sh` |
-| Make the release files in `dist/release` | `bash tools/package.sh 2.0.0` |
+| Make the release files in `dist/release` | `bash tools/package.sh 2.1.0` |
 | Build the launcher | `launcher\build_launcher.cmd` |
 | Rebuild the art and maps | `python logo.py && python bake.py` in `tools/art` |
 

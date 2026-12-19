@@ -45,7 +45,7 @@ func run() -> void:
 	elif mode == "--fps":
 		await fps()
 	else:
-		for k in ["title", "den", "range", "board", "rack", "nite", "shop", "wheel", "fight", "ram", "dark", "pawn", "vault", "smash", "alley", "cops", "paid", "dead", "card", "pause", "boom", "smoke"]:
+		for k in ["title", "den", "range", "board", "rack", "tools", "coats", "nite", "shop", "wheel", "fight", "ram", "dark", "pawn", "vault", "smash", "alley", "cops", "cruisers", "paid", "dead", "card", "pause", "boom", "smoke", "mg_pick", "mg_dial", "mg_cut", "pad", "glass", "pings", "alarm_call"]:
 			if list.is_empty() or k in list:
 				await call("s_" + k)
 	get_tree().quit()
@@ -145,7 +145,7 @@ func s_paid() -> void:
 func s_dead() -> void:
 	go("nite", Vector2(14, 12), Vector2(16, 12)); g.local().hp = 1; g.local().bag = 600.; await wait(10); g.hurt_me(1, Vector2(1, 0)); await wait(70); await snap("dead")
 func s_card() -> void:
-	go("nite", Vector2(14, 12), Vector2(16, 12)); await wait(10); g.save.ways = {"nite": ["till_open", "code", "ram"]}; Input.parse_input_event(key(KEY_TAB)); await wait(10); await snap("card")
+	go("nite", Vector2(14, 12), Vector2(16, 12)); await wait(10); g.save.ways = {"nite": ["till_open", "code", "ram"]}; Input.parse_input_event(key(KEY_TAB)); await wait(10); await snap("card"); var up := key(KEY_TAB); up.pressed = false; Input.parse_input_event(up)
 func key(k: int) -> InputEventKey:
 	var e := InputEventKey.new(); e.physical_keycode = k; e.keycode = k; e.pressed = true; return e
 func s_boom() -> void:
@@ -154,3 +154,28 @@ func s_smoke() -> void:
 	go("pawn", Vector2(12, 18), Vector2(12, 13)); g.world.emit_smoke(Vector2(15, 15), 9., 14.); await wait(160); await snap("smoke")
 func s_pause() -> void:
 	go("nite", Vector2(14, 12), Vector2(16, 12)); await wait(20); g.menu = "pause"; await wait(10); await snap("pause")
+func s_tools() -> void:
+	go("den", Vector2(22, 5.2), Vector2(22, 3)); g.save.bank = 2500.; g.menu = "rack"; g.hud.rack_tab = 1; await wait(16); await snap("tools"); g.menu = ""
+func s_coats() -> void:
+	go("den", Vector2(26, 5.2), Vector2(26, 3)); g.save.bank = 2500.; g.menu = "coat"; await wait(16); await snap("coats"); g.menu = ""
+func s_mg_pick() -> void:
+	go("nite", Vector2(22.75, 10.45), Vector2(22.75, 9)); await wait(10); g.bot.use = true; g.bot.use_p = true; await wait(2); g.bot.use = false; g.bot.use_p = false; await wait(20); await snap("mg_pick"); g.uses.stop_game(g.local())
+func s_mg_dial() -> void:
+	go("nite", Vector2(26.6, 6.7), Vector2(26.6, 5.8)); g.local().kit.append("stetho"); await wait(10); g.bot.use = true; g.bot.use_p = true; await wait(2); g.bot.use = false; g.bot.use_p = false; await wait(20); await snap("mg_dial"); g.uses.stop_game(g.local())
+func s_mg_cut() -> void:
+	go("pawn", Vector2(12.0, 17.4), Vector2(12.0, 16.0)); g.local().kit.append("cutter"); await wait(10)
+	g.uses.start_game(g.local(), "cut_shot", ["cut", "CUT THE GLASS", 0., true, {"k": "cut"}])
+	g.uses.game.a = 2.4; await wait(14); await snap("mg_cut"); g.uses.stop_game(g.local())
+func s_cruisers() -> void:
+	go("pawn", Vector2(20, 21.8), Vector2(16, 22)); g.ev("addobj", ["cruiser", Vector2(14, 21.8), 0]); g.ev("addobj", ["cruiser", Vector2(21, 21.8), 1]); await wait(20); await snap("cruisers")
+func s_alarm_call() -> void:
+	go("pawn", Vector2(14.5, 16.5), Vector2(14.5, 12)); await wait(16)
+	var gd: Dictionary = g.npcs.list.filter(func(n): return n.kind == "guard")[0]
+	gd.pos = Vector2(14.5, 14.2); gd.prev = gd.pos; gd.vis = 1.; g.npcs.react(gd); gd.call_t = 1.9; gd.call_p = .6
+	g.call_police("PANIC BUTTON", 24., "silent"); await wait(12); await snap("alarm_call")
+func s_pad() -> void:
+	go("nite", Vector2(16, 19.6), Vector2(16, 15)); g.save.runs = 0; g.job_t = 9.; g.pad.on = true; await wait(20); await snap("pad"); g.pad.on = false
+func s_glass() -> void:
+	go("nite", Vector2(13.1, 18.8), Vector2(13.1, 15)); await wait(12); g.ev("win", [0]); g.ev("win", [1]); await wait(20); await snap("glass")
+func s_pings() -> void:
+	go("nite", Vector2(14.5, 12.2), Vector2(18, 8)); var b: Dictionary = g.new_player(1, "BUDDY"); g.gear_up(b); b.pos = Vector2(16.2, 11.4); b.prev = b.pos; b.net_pos = b.pos; b.use_t = .62; b.use_need = 1.; b.use_txt = "PICK THE LOCK"; g.players.append(b); await wait(20); g.point_at(g.npcs.by_id(1).pos); g.point_at(Vector2(18.5, 10.5)); await wait(14); await snap("pings"); g.players = [g.local()]

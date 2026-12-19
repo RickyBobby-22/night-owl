@@ -79,6 +79,65 @@ func hold(id: String, secs: float, key := "use") -> bool:
 	g.step(DT)
 	return true
 
+# Plays any hands-on minigame through the same inputs a player uses.
+func play_mg(id: String, secs := 24.) -> bool:
+	var p: Dictionary = g.local()
+	g.bot.mv = Vector2.ZERO
+	g.step(DT)
+	var key := ""
+	if not g.uses.target.is_empty():
+		for k in g.uses.target.opts.size():
+			if g.uses.target.opts[k][0] == id:
+				key = "use" if k == 0 else "alt"
+	if key == "":
+		print("   no minigame option ", id, " at ", p.pos, " got ", g.uses.target)
+		return false
+	g.bot[key] = true
+	g.bot[key + "_p"] = true
+	g.step(DT)
+	g.bot.erase(key)
+	g.bot.erase(key + "_p")
+	if g.uses.game == null:
+		return true
+	var steps := int(secs / DT)
+	for _i in steps:
+		var mg = g.uses.game
+		if mg == null:
+			return true
+		var inp := {"mv": Vector2.ZERO, "aim": p.pos + p.aim, "press": false, "hold": false, "dir": Vector2.ZERO}
+		match mg.kind:
+			"pick":
+				if mg.lock <= 0. and absf(mg.pos - mg.zone) < mg.half * .65:
+					inp.press = true
+			"dial":
+				var diff: float = fposmod(mg.want - mg.val + 50., 100.) - 50.
+				if absf(diff) <= 1.8 and mg.lock <= 0.:
+					inp.press = true
+				else:
+					inp.mv.x = signf(diff)
+			"drill":
+				inp.hold = mg.lock <= 0. and mg.heat < .78
+			"grind":
+				inp.hold = mg.lock <= 0.
+				if absf(mg.x) > .10:
+					inp.mv.x = -signf(mg.x)
+			"cut":
+				inp.dir = Vector2.from_angle(mg.a - PI / 2. + .42)
+			"wires":
+				if mg.ready and mg.lock <= 0. and mg.at < mg.seq.size():
+					inp.mv = Vector2.from_angle(int(mg.seq[mg.at]) * PI / 2.)
+			"prise":
+				if mg.lock <= 0.:
+					if not mg.armed:
+						inp.press = true
+						inp.hold = true
+					elif mg.pos < mg.zone:
+						inp.hold = true
+		g.bot = inp
+		g.step(DT)
+	g.bot = {"mv": Vector2.ZERO, "aim": p.pos + p.aim}
+	return g.uses.game == null
+
 func face(at: Vector2) -> void:
 	g.bot.aim = at
 
@@ -109,7 +168,7 @@ func run() -> void:
 		if a.begins_with("--part="):
 			var q := a.trim_prefix("--part=").split("/")
 			part = [int(q[0]), int(q[1])]
-	var all := [t_maps, t_reach, t_movement, t_guns, t_melee, t_doors, t_nite_quiet, t_nite_holdup, t_nite_tools, t_nite_safe_carry, t_nite_ram, t_nite_phone, t_nite_fire, t_nite_police, t_pawn_buzz, t_pawn_smash, t_pawn_power, t_pawn_vault, t_pawn_truck, t_people, t_death, t_payout, t_den_stations, t_packets, t_long_run]
+	var all := [t_maps, t_reach, t_movement, t_guns, t_melee, t_doors, t_nite_quiet, t_nite_holdup, t_nite_tools, t_nite_safe_carry, t_nite_ram, t_nite_phone, t_nite_fire, t_nite_police, t_pawn_buzz, t_pawn_smash, t_pawn_power, t_pawn_vault, t_pawn_truck, t_people, t_death, t_payout, t_den_stations, t_packets, t_new_features, t_long_run]
 	for i in all.size():
 		if i % part[1] == part[0] - 1:
 			all[i].call()
@@ -292,8 +351,14 @@ func t_doors() -> void:
 	fresh("nite", true)
 	put(g.local(), Vector2(22.75, 10.45))
 	face(Vector2(22.75, 9))
-	hold("pick", 3.2)
-	ok("or pick it", not g.world.doors[3].locked)
+	ok("or pick it", play_mg("pick") and not g.world.doors[3].locked)
+	# walk through the wood door so it swings open, then close it behind you
+	ok("swing wood door open", walk(Vector2(22.75, 8.9), 2.))
+	ok("wood door stays open", absf(g.world.doors[3].ang) > .5, str(g.world.doors[3].ang))
+	face(g.world.doors[3].rect.get_center())
+	ok("can close the door", hold("close", .1))
+	run_for(.6)
+	ok("door swung shut", absf(g.world.doors[3].ang) < .2, str(g.world.doors[3].ang))
 	fresh("nite", true)
 	p = g.local()
 	put(p, Vector2(28.7, 12.5))
@@ -322,9 +387,10 @@ func t_nite_quiet() -> void:
 	hold("vent", 1.)
 	run_for(.5)
 	ok("vent leads to the office", p.pos.y < 9.5 and p.pos.x > 24., str(p.pos))
+	p.kit.append("stetho")
 	put(p, near("safe"))
 	face(g.world.ocentre(g.world.objs[find_obj("safe")]))
-	hold("crack", 11.3)
+	ok("cracked safe by ear", play_mg("crack", 30.))
 	run_for(1.5)
 	walk(p.pos + Vector2(-.5, .3), 1.5)
 	walk(p.pos + Vector2(.8, .3), 1.5)
@@ -425,7 +491,7 @@ func t_nite_ram() -> void:
 	var i := find_obj("pickup")
 	put(p, Vector2(3.5, 10.2))
 	face(Vector2(3.5, 11))
-	hold("ram", 1.7)
+	ok("hot-wired pickup", play_mg("ram"))
 	put(p, Vector2(4, 16))
 	run_for(3.5)
 	ok("truck went in", g.world.objs[i].pos.x > 4., str(g.world.objs[i].pos))
@@ -558,7 +624,7 @@ func t_pawn_truck() -> void:
 	var p := fresh("pawn", true)
 	put(p, Vector2(36, 14.7))
 	face(Vector2(36, 16))
-	hold("ram", 1.7)
+	ok("hot-wired tow truck", play_mg("ram"))
 	put(p, Vector2(36, 13.2))
 	run_for(3.5)
 	ok("through the loading door", g.world.doors[8].broken)
@@ -636,12 +702,14 @@ func t_payout() -> void:
 	put(p, Vector2(20.5, 20.8))
 	g.job_t = 400.
 	ok("leaves from the car", g.try_leave())
-	ok("bonuses for a silent job", g.result.total > 1300., str(g.result))
+	# ghost (x1.5) * no scratch (x1.2) * never fired (x1.15) = x2.07 -> $2,070
+	ok("stealth bonuses multiply together", absf(g.result.mult - 2.07) < .01 and absf(g.result.total - 2070.) < 1., str(g.result))
 	ok("banked", absf(g.save.bank - bank - g.result.total) < 1.)
 	p = fresh("nite", true)
 	p.bag = 1000.
 	g.tally.seen = true
 	g.tally.civ = 1
+	g.tally.bill.civ = 1
 	g.heat = 2
 	g.job_t = 400.
 	g.tally.shots = 3
@@ -649,7 +717,7 @@ func t_payout() -> void:
 	g.tally.hurt = 1
 	put(p, Vector2(20.5, 20.8))
 	g.try_leave()
-	ok("and costs for a messy one", absf(g.result.total - 600.) < 1., str(g.result.total))
+	ok("and costs for a messy one", absf(g.result.total - 550.) < 1., str(g.result.total))
 
 func t_den_stations() -> void:
 	var p := fresh("den")
@@ -691,6 +759,160 @@ func t_packets() -> void:
 	var raw: PackedByteArray = g.net._encode_pkt(g.world_state())
 	ok("state packet stays small", raw.size() < 1200, str(raw.size()))
 	ok("junk is ignored", g.net._decode_pkt(PackedByteArray([1, 2, 3])) == null)
+
+func t_new_features() -> void:
+	# 1. Kill penalties and dollars left behind
+	var p := fresh("nite")
+	var cust := npc("customer")
+	g.npcs.hurt(cust, 99., Vector2(1, 0), 4., p, "gun")
+	ok("bystander kill billed", int(g.tally.bill.civ) == 1, str(g.tally.bill))
+	p.bag = 320.
+	g.stash = 200.
+	g.add_item("cash1", p.pos + Vector2(3, 0), 180., Vector2.ZERO)
+	p.hp = 1
+	p.hurt = 0.
+	g.hurt_me(1, Vector2(1, 0))
+	ok("dollars left behind counts everything", absf(g.result.take - 700.) < 1., str(g.result.take))
+
+	# 2. Left-behind teammate bail + half share, and dragging them home avoids bail
+	p = fresh("nite", true)
+	p.bag = 2000.
+	var buddy: Dictionary = g.new_player(1, "BUDDY")
+	g.gear_up(buddy)
+	buddy.dead = true
+	buddy.pos = Vector2(14, 12)
+	g.players.append(buddy)
+	put(p, Vector2(20.5, 20.8))
+	ok("can leave with buddy down", g.try_leave())
+	ok("left buddy incurs bail", 1 in g.result.left and g.result.lines.any(func(l): return String(l[0]).begins_with("LEFT BUDDY")), str(g.result.lines))
+	g.players = [p]
+
+	p = fresh("nite", true)
+	p.bag = 2000.
+	buddy = g.new_player(1, "BUDDY")
+	g.gear_up(buddy)
+	buddy.dead = true
+	buddy.pos = Vector2(20.5, 20.8)
+	g.players.append(buddy)
+	put(p, Vector2(20.5, 20.8))
+	ok("dragged buddy home avoids bail", g.try_leave() and g.result.left.is_empty(), str(g.result.left))
+	g.players = [p]
+
+	# 3. Equipment-gated minigames: glass cutter, angle grinder, core drill, crowbar prise
+	p = fresh("pawn", true)
+	p.kit = ["picks", "cutter", "grinder", "drill", "stetho"]
+	p.own.append("crowbar")
+	# cut a window quietly
+	var wi := 0
+	put(p, g.world.windows[wi].rect.get_center() + Vector2(0, .55))
+	face(g.world.windows[wi].rect.get_center())
+	ok("glass cutter opens window", play_mg("cutwin") and g.world.windows[wi].broken and g.ways.has("cutwin"))
+	# angle grinder cuts the loading shutter
+	put(p, Vector2(33.2, 16.2))
+	face(Vector2(32.5, 16.2))
+	ok("angle grinder cuts shutter", play_mg("cutopen") and not g.world.doors[8].locked and g.ways.has("grind"))
+	# core drill opens the vault
+	put(p, Vector2(21, 12.6))
+	face(Vector2(21, 11.5))
+	ok("core drill opens vault", play_mg("crack") and not g.world.doors[4].locked and g.ways.has("vault_drill"))
+	# crowbar prises a steel door
+	g.combat.equip(p, "crowbar")
+	put(p, Vector2(14.5, 12.2))
+	face(Vector2(14.5, 11.5))
+	ok("crowbar prises steel door", play_mg("prise") and not g.world.doors[3].locked)
+
+	# 4. Smoke, flashbang, signal jammer
+	p = fresh("nite")
+	var ck := npc("clerk")
+	put(p, ck.pos + Vector2(0, 2.2))
+	p.gad.smoke = 2
+	g.combat.equip(p, "smoke")
+	g.bot = {"mv": Vector2.ZERO, "aim": ck.pos, "throw": true}
+	g.step(DT)
+	g.bot.throw = false
+	run_for(2.0)
+	ok("smoke fires from G and blocks sight", g.world.smoke_on and g.world.smoke_at(ck.pos) > .3, str(g.world.smoke_at(ck.pos)))
+	p.gad.flash = 2
+	g.combat.equip(p, "flash")
+	g.bot = {"mv": Vector2.ZERO, "aim": ck.pos, "fire_p": true}
+	g.step(DT)
+	g.bot.fire_p = false
+	run_for(1.2)
+	ok("flashbang blinds nearby NPC", ck.blind > 0. and ck.act == "hands_up", "%s %s" % [ck.blind, ck.act])
+	p = fresh("nite", true)
+	p.gad.jam = 1
+	g.combat.equip(p, "jam")
+	g.bot = {"mv": Vector2.ZERO, "aim": p.pos + Vector2(1, 0), "fire_p": true}
+	g.step(DT)
+	g.bot.fire_p = false
+	run_for(1.0)
+	ok("jammer turns on", g.jam_t > 10., str(g.jam_t))
+	g.call_police("TEST.")
+	ok("jammer stops police call", g.police_t < 0. and g.ways.has("jam"))
+
+	# 5. Tagging (pings)
+	p = fresh("nite")
+	ck = npc("clerk")
+	ck.vis = 1.
+	g.point_at(ck.pos)
+	ok("tagging NPC adds a ping", g.pings.size() == 1 and g.pings[0].id == ck.id, str(g.pings))
+	g.point_at(ck.pos)
+	ok("tagging same NPC toggles off", g.pings.is_empty())
+	g.point_at(Vector2(15, 15))
+	ok("tagging floor adds spot ping", g.pings.size() == 1 and g.pings[0].id == -1)
+
+	# 6. Shooting range reset & timer
+	p = fresh("den")
+	var tgs: Array = g.uses.targets()
+	ok("den has range targets", tgs.size() >= 3, str(tgs.size()))
+	g.world.objs[tgs[0]].st = "x"
+	run_for(.6)
+	for i in tgs:
+		g.world.objs[i].st = "x"
+	run_for(.1)
+	ok("all targets down records best time", float(g.save.get("range", 0.)) > .4, str(g.save.get("range", 0.)))
+	g.uses.reset_range()
+	ok("reset stands targets back up", tgs.all(func(i): return g.world.objs[i].st == ""))
+
+	# 7. Cosmetics, names, and controller input
+	ok("host name is never YOU", g.net.my_name() != "YOU" and g.net.my_name() != "", g.net.my_name())
+	for ci in g.D.COATS.size():
+		var lk: Dictionary = g.coat_look(ci, ci % g.D.MASKS.size())
+		ok("coat %d valid" % ci, lk.has("coat"))
+	var jb := InputEventJoypadButton.new()
+	jb.button_index = JOY_BUTTON_A
+	jb.pressed = true
+	ok("pad event activates controller", g.pad.event(jb) == "jA" and g.pad.on)
+	g.pad.on = false
+
+	# 8. Systematic police alerts: loud vs silent vs call, and interrupting radio/panic calls
+	p = fresh("pawn")
+	var br := npc("broker")
+	g.npcs.react(br)
+	ok("broker starts visible panic button telegraph", br.calling == "button", str(br.calling))
+	run_for(1.0)
+	ok("panic button progress advances", br.call_p > .3 and g.police_t < 0., str(br.call_p))
+	g.npcs.set_state(br, "hands")
+	br.cover = 2.
+	run_for(.2)
+	ok("hands up stops panic button before alarm", br.calling == "" and g.police_t < 0.)
+	# let it finish instead -> triggers silent alarm
+	br.state = "fetch"
+	br.told = false
+	g.npcs.react(br)
+	run_for(2.3)
+	ok("panic button triggers silent alarm with cause", g.police_t > 0. and g.alarm_kind == "silent" and g.alarm_by == "PANIC BUTTON", "%s %s" % [g.alarm_kind, g.alarm_by])
+
+	p = fresh("pawn")
+	var gd := npc("guard")
+	g.npcs.react(gd)
+	ok("guard starts visible radio telegraph", gd.calling == "radio", str(gd.calling))
+	run_for(3.5)
+	ok("guard radio triggers call alert", g.police_t > 0. and g.alarm_kind == "call" and g.alarm_by == "GUARD RADIOED IT IN", "%s %s" % [g.alarm_kind, g.alarm_by])
+
+	p = fresh("pawn", true)
+	g.combat.obj_hit(find_obj("case_gold"), 5., g.world.ocentre(g.world.objs[find_obj("case_gold")]), Vector2(0, 1), p)
+	ok("smashing powered case triggers loud alarm", g.police_t > 0. and g.alarm_kind == "loud" and g.alarm_by == "ALARMED CASE SMASHED", "%s %s" % [g.alarm_kind, g.alarm_by])
 
 func t_long_run() -> void:
 	# a bot with a gun and no plan, for two minutes, on each map

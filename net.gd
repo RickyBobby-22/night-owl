@@ -4,8 +4,9 @@ extends RefCounted
 #   1. Steamworks Spacewar (AppID 480) P2P Lobbies & Friends Invites (when GodotSteam is present)
 #   2. Direct UDP ENet LAN / IP Co-op (always available, zero dependencies, testable locally)
 #   3. Offline solo play
-const VERSION := "2.0.0"
+const VERSION := "2.1.0"
 const DEFAULT_PORT := 7777
+const Font5 = preload("res://font.gd")
 const MAX_PLAYERS := 4
 
 var g
@@ -53,7 +54,7 @@ func _init_steam() -> void:
 		steam_id = int(steam.call("getSteamID"))
 		var sn: String = String(steam.call("getPersonaName"))
 		if sn != "":
-			local_name = sn.to_upper().substr(0, 12)
+			local_name = sn
 		if steam.has_signal("lobby_created"):
 			steam.connect("lobby_created", _on_steam_lobby_created)
 		if steam.has_signal("lobby_joined"):
@@ -72,6 +73,21 @@ func _init_steam() -> void:
 		var idx := args.find("+connect_lobby")
 		if idx >= 0 and idx + 1 < args.size():
 			join_steam(int(args[idx + 1]))
+
+# What your friends read over your head: what you typed, else your Steam name, else something neutral.
+func my_name() -> String:
+	var own := clean(String(g.save.get("name", "")))
+	if own != "" and own != "YOU":
+		return own
+	return clean(local_name) if local_name != "YOU" and clean(local_name) != "" else "OWL"
+
+# The pixel font has capitals and a few signs. Anything else would show as a question mark.
+static func clean(s: String) -> String:
+	var out := ""
+	for ch in s.to_upper():
+		if ch == " " or Font5.GLYPHS.has(ch):
+			out += ch
+	return out.strip_edges().left(12)
 
 func is_host() -> bool:
 	return mode in ["solo", "enet_host", "steam_host"]
@@ -184,7 +200,7 @@ func _on_steam_lobby_created(connect_code: int, lobby_id: int) -> void:
 	steam_lobby_id = lobby_id
 	steam_host_id = steam_id
 	steam.call("setLobbyData", lobby_id, "game", "NightOwl2")
-	steam.call("setLobbyData", lobby_id, "name", local_name + "'S CREW")
+	steam.call("setLobbyData", lobby_id, "name", my_name() + "'S CREW")
 	steam.call("setLobbyData", lobby_id, "ver", VERSION)
 	DisplayServer.clipboard_set(str(lobby_id))
 	status = "STEAM LOBBY %d (COPIED!)" % lobby_id
@@ -204,7 +220,7 @@ func _on_steam_lobby_joined(lobby_id: int, _perms: int, _locked: bool, resp: int
 	else:
 		mode = "steam_client"
 		status = "CONNECTED TO STEAM CREW"
-		send_to_host({"t": "hello", "name": local_name, "version": VERSION}, true)
+		send_to_host({"t": "hello", "name": my_name(), "version": VERSION}, true)
 
 func _on_steam_lobby_chat_update(_lobby_id: int, changed_id: int, _making_id: int, state: int) -> void:
 	# 2 = LEFT, 4 = DISCONNECTED
@@ -341,7 +357,7 @@ func poll(dt: float) -> void:
 		enet.poll()
 		if mode == "enet_client" and enet.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED and status.begins_with("CONNECTING"):
 			status = "CONNECTED (LAN)"
-			send_to_host({"t": "hello", "name": local_name, "version": VERSION}, true)
+			send_to_host({"t": "hello", "name": my_name(), "version": VERSION}, true)
 		elif mode == "enet_client" and enet.get_connection_status() == MultiplayerPeer.CONNECTION_DISCONNECTED:
 			status = "DISCONNECTED"
 			disconnect_all()
@@ -374,7 +390,7 @@ func poll(dt: float) -> void:
 			hello_t -= dt
 			if hello_t <= 0.:
 				hello_t = 1.5
-				send_to_host({"t": "hello", "name": local_name, "version": VERSION}, true)
+				send_to_host({"t": "hello", "name": my_name(), "version": VERSION}, true)
 		if silence > 10.:
 			lose_host()
 			return
@@ -403,7 +419,9 @@ func _handle_packet(sender, pkt: Dictionary) -> void:
 				if slot < 0:
 					send_to_peer(sender, {"t": "full"}, true)
 					return
-				var nm: String = String(pkt.get("name", "CREW %d" % (slot + 1))).substr(0, 12)
+				var nm: String = clean(String(pkt.get("name", "")))
+				if nm == "" or g.players.any(func(q): return q.name == nm):
+					nm = (nm if nm != "" else "CREW").left(10) + " %d" % (slot + 1)
 				g.peer_joined(slot, nm)
 				send_ev("peer", [slot, nm])
 				peers[sender] = {"slot": slot, "name": nm, "stale": 0.0}
@@ -411,7 +429,7 @@ func _handle_packet(sender, pkt: Dictionary) -> void:
 			"in":
 				if peers.has(sender):
 					var st: Array = pkt.get("s", [])
-					if st.size() == 17 and int(st[0]) == peers[sender].slot:
+					if st.size() == 19 and int(st[0]) == peers[sender].slot:
 						g.put_state(st)
 			"act":
 				if peers.has(sender):

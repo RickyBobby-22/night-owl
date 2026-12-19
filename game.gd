@@ -11,12 +11,15 @@ const View = preload("res://view.gd")
 const Hud = preload("res://hud.gd")
 const Sfx = preload("res://sfx.gd")
 const Net = preload("res://net.gd")
+const Pad = preload("res://pad.gd")
 const PX := 24.
 const WALK := 3.05
 const SPRINT := 5.45
 const CROUCH := 1.75
 const CARRY := 1.9
-const PERSIST := ["wall", "win", "door", "obj", "addobj", "power", "firebell", "carpos", "itemadd", "itemdel", "weap", "weapdel", "lightoff", "know"]
+const NAMED := {"safe": "SAFE", "till": "REGISTER", "atm": "CASH MACHINE", "crown": "THE CROWN", "breaker": "BREAKER", "camera": "CAMERA", "cctv": "TAPES", "security": "TAPES", "alarm_box": "FIRE ALARM", "vent": "VENT", "propane": "PROPANE", "pickup": "TRUCK", "tow": "TRUCK", "payphone": "PHONE", "lockers": "UNIFORMS", "deposit": "DEPOSIT BOXES", "exec_desk": "DESK", "desk": "DESK", "roller_switch": "DOOR SWITCH", "getaway": "THE CAR", "gembench": "STONES", "microwave": "MICROWAVE", "guitars": "GUITARS", "case_": "CASE", "gold": "GOLD", "cash": "CASH", "cooler": "DRINKS", "painting": "PAINTING"}
+const WHO := {"clerk": "THE CLERK", "stocker": "STAFF", "broker": "THE MANAGER", "jeweller": "STAFF", "guard": "A GUARD", "watchman": "A GUARD", "cop": "AN OFFICER", "swat": "AN OFFICER", "customer": "A CUSTOMER"}
+const PERSIST := ["wall", "win", "door", "obj", "addobj", "power", "firebell", "carpos", "itemadd", "itemdel", "weap", "weapdel", "lightoff", "know", "alarm"]
 
 var world
 var combat
@@ -26,6 +29,7 @@ var view
 var hud
 var sfx
 var net
+var pad
 var head := false            # headless: no drawing, no sound
 var save_path := "user://night_owl_2.json"
 var save := {}
@@ -66,7 +70,13 @@ var wheel_t := 0.
 var pressed := {}
 var bot := {}                # tests drive the local player through this
 var toast_list: Array = []
+var pings: Array = []         # things the crew pointed at: {slot, id, pos, label, t, T}
+var jam_t := 0.              # seconds nothing can phone home
+var jam_at := Vector2.ZERO
+var paint := 0               # what colour the host painted the car
+var mouse_was := Vector2.ZERO
 var alarm_by := ""
+var alarm_kind := ""         # "", "loud", "silent", "call", "fire"
 
 func _ready() -> void:
 	rng.randomize()
@@ -79,6 +89,7 @@ func _ready() -> void:
 	if tool != "":
 		save_path = "user://night_owl_2_test.json"
 	load_save()
+	pad = Pad.new(self)
 	combat = Combat.new(self)
 	uses = Uses.new(self)
 	npcs = Npcs.new(self)
@@ -93,7 +104,8 @@ func _ready() -> void:
 		add_child(hud)
 		if save.full and tool == "":
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
-	players = [new_player(0, save.name)]
+	players = [new_player(0, net.my_name())]
+	paint = int(save.paint)
 	enter("den")
 	if tool != "":
 		menu = ""
@@ -104,14 +116,24 @@ func _ready() -> void:
 
 # ---------------------------------------------------------------- saving
 func load_save() -> void:
-	save = {"bank": 250., "own": ["pistol", "bat"], "stock": {"smoke": 1, "c4": 0}, "vest": false, "coat": 0, "mask": 0, "best": {}, "ways": {}, "done": {}, "runs": 0, "full": true, "vol": .8, "music": .6, "shake": 1., "name": "YOU"}
+	save = {"bank": 250., "own": ["pistol", "bat"], "stock": {"smoke": 1, "c4": 0}, "vest": false, "coat": 0, "mask": 0, "best": {}, "ways": {}, "done": {}, "runs": 0, "full": true, "vol": .8, "music": .6, "shake": 1., "name": "YOU", "rumble": 1., "kit": ["picks"], "coats": [0, 1, 2, 3, 4, 5], "masks": [0, 1, 2, 3, 4], "finish": 0, "finishes": [0], "paint": 0, "paints": [0], "range": 0.}
+	save.stock = {"smoke": 1, "flash": 0, "c4": 0, "jam": 0}
 	if save_path.ends_with("_test.json"):
 		save.full = false
 		return
 	if FileAccess.file_exists(save_path):
 		var got = JSON.parse_string(FileAccess.get_file_as_string(save_path))
 		if got is Dictionary:
+			var stock: Dictionary = save.stock
 			save.merge(got, true)
+			stock.merge(save.stock, true)      # an older save knows fewer gadgets
+			save.stock = stock
+	for k in ["coats", "masks", "finishes", "paints"]:
+		save[k] = save[k].map(func(v): return int(v))
+	save.coat = clampi(int(save.coat), 0, D.COATS.size() - 1)
+	save.mask = clampi(int(save.mask), 0, D.MASKS.size() - 1)
+	save.finish = clampi(int(save.finish), 0, D.FINISH.size() - 1)
+	save.paint = clampi(int(save.paint), 0, D.PAINT.size() - 1)
 
 func store() -> void:
 	if save_path.ends_with("_test.json"):
@@ -130,7 +152,7 @@ func store() -> void:
 func new_player(slot: int, nm: String) -> Dictionary:
 	var mine := slot == me
 	var p := People.make(coat_look(int(save.coat) if mine else slot + 1, int(save.mask) if mine else slot + 1), Vector2.ZERO)
-	p.merge({"slot": slot, "name": nm, "vel": Vector2.ZERO, "hp": 3, "max_hp": 3, "aim": Vector2(1, 0), "w": "hands", "last_w": "pistol", "ammo": {}, "own": ["pistol", "bat"], "gad": {}, "bag": 0., "bag_w": 0., "keys": {}, "cd": 0.,
+	p.merge({"slot": slot, "name": nm, "vel": Vector2.ZERO, "hp": 3, "max_hp": 3, "aim": Vector2(1, 0), "w": "hands", "last_w": "pistol", "ammo": {}, "own": ["pistol", "bat"], "kit": [], "finish": int(save.finish) if mine else 0, "gad": {}, "bag": 0., "bag_w": 0., "keys": {}, "cd": 0.,
 		"bloom": 0., "raise": 0., "swing": 0., "reload": 0., "reload_w": "", "pump": 0., "ads": false, "dive": 0., "dive_cd": 0., "dive_v": Vector2.ZERO, "vault": [], "hurt": 0., "step": 0., "heavy": "", "heavy_v": 0., "drag": -1, "uniform": false, "crime": 0.,
 		"use_t": 0., "use_key": "", "use_txt": "", "use_need": 1., "vent": 0., "seen_bare": false, "gunuses": 3, "recoil": 0., "net_pos": Vector2.ZERO, "net_face": 0., "prev": Vector2.ZERO}, true)
 	return p
@@ -138,7 +160,13 @@ func new_player(slot: int, nm: String) -> Dictionary:
 func coat_look(c: int, m: int) -> Dictionary:
 	c = posmod(c, D.COATS.size())
 	m = posmod(m, D.MASKS.size())
-	return People.look(D.COATS[c][1], "2a1c18", "c98d68", {"hood": true, "maskc": Color(D.MASKS[m][1]), "full": m > 0, "strap": true, "coat_i": c, "mask_i": m})
+	var ex: Dictionary = D.COATS[c][3].duplicate()
+	for k in ["sleeve", "pants", "patc", "hat"]:
+		if ex.has(k):
+			ex[k] = Color(ex[k])
+	var d := {"hood": true, "maskc": Color(D.MASKS[m][1]), "full": m > 0, "maskx": D.MASKS[m][3], "strap": true, "coat_i": c, "mask_i": m}
+	d.merge(ex, true)
+	return People.look(D.COATS[c][1], "2a1c18", "c98d68", d)
 
 func local() -> Dictionary:
 	for p in players:
@@ -162,10 +190,13 @@ func gear_up(p: Dictionary) -> void:
 		var d: Dictionary = D.WEAPONS[w]
 		if d.has("mag"):
 			p.ammo[w] = [d.mag, d.spare]
-	p.gad = {"smoke": 1, "c4": 0, "coin": 5}
+	p.gad = {"smoke": 1, "flash": 0, "c4": 0, "jam": 0, "coin": 5}
 	if p.slot == me:
 		p.own = save.own.duplicate()
-		p.gad = {"smoke": int(save.stock.smoke), "c4": int(save.stock.c4), "coin": 5}
+		p.kit = save.kit.duplicate()
+		p.finish = int(save.finish)
+		for k in D.SUPPLIES:
+			p.gad[k] = int(save.stock[k])
 		if save.vest and scene == "job":
 			p.hp = 4
 			p.max_hp = 4
@@ -176,7 +207,7 @@ func gear_up(p: Dictionary) -> void:
 # ---------------------------------------------------------------- scene flow
 func goto_map(map: String) -> void:
 	if fade_to == "":
-		ev("goto", [map])
+		ev("goto", [map, int(save.paint)])
 
 func enter(map: String) -> void:
 	scene = "den" if map == "den" else "job"
@@ -187,17 +218,20 @@ func enter(map: String) -> void:
 	items.clear()
 	weaps.clear()
 	log_ev.clear()
+	pings.clear()
+	jam_t = 0.
 	stash = 0.
 	heat = 0
 	police_t = -1.
 	wave = 0
 	alarm_by = ""
+	alarm_kind = ""
 	known = {}
 	ways = {}
 	toast_list.clear()
 	if hud != null:
 		hud.fresh()
-	tally = {"kills": 0, "civ": 0, "down": 0, "hurt": 0, "shots": 0, "seen": false, "tape": false, "t_heat": 0.}
+	tally = {"kills": 0, "civ": 0, "down": 0, "hurt": 0, "shots": 0, "seen": false, "tape": false, "t_heat": 0., "bill": {"civ": 0, "armed": 0, "cop": 0}}
 	result = {}
 	stop_t = 0.
 	tscale = 1.
@@ -215,6 +249,9 @@ func enter(map: String) -> void:
 		p.face = -PI / 2. if scene == "job" else 0.
 		p.aim = Vector2.from_angle(p.face)
 	cam = local().pos
+	for o in world.objs:
+		if o.base == "getaway" and paint > 0:
+			o.k = "getaway_%d" % paint
 	if scene == "den":
 		set_pile()
 	if view != null:
@@ -249,6 +286,7 @@ func apply_ev(k: String, a: Array) -> void:
 	match k:
 		"goto":
 			fade_to = a[0]
+			paint = int(a[1])
 			menu = ""
 		"wall":
 			world.walls[a[0]].broken = true
@@ -264,6 +302,16 @@ func apply_ev(k: String, a: Array) -> void:
 			d.broken = a[2]
 			d.want = a[3]
 			world.refresh()
+		"shutdoor":
+			var d: Dictionary = world.doors[a[0]]
+			d.closing = .7
+			snd("door", d.rect.get_center(), .5)
+		"paint":
+			paint = int(a[0])
+			for i in world.objs.size():
+				if world.objs[i].base == "getaway":
+					world.objs[i].k = "getaway_%d" % paint if paint > 0 else "getaway"
+					view_call("obj_changed", [i])
 		"obj":
 			var o: Dictionary = world.objs[a[0]]
 			o.k = a[1]
@@ -308,6 +356,20 @@ func apply_ev(k: String, a: Array) -> void:
 			weaps.erase(int(a[0]))
 		"snd":
 			snd(a[0], a[1], a[2])
+		"sndx":
+			if int(a[3]) != me:
+				snd(a[0], a[1], a[2])
+		"ping":
+			add_ping(a)
+		"bill":
+			if hud != null:
+				hud.pops.append({"v": 0., "txt": a[1], "pos": a[0], "age": -.25})
+		"jam":
+			jam_at = a[0]
+			jam_t = a[1]
+			snd("jamon", a[0], .9)
+		"flash":
+			combat.flash_fx(a[0])
 		"fx":
 			view_call("fx", a)
 		"toast":
@@ -325,6 +387,9 @@ func apply_ev(k: String, a: Array) -> void:
 				heat = a[0]
 				if heat == 2:
 					snd("stinger", local().pos, .9, true)
+		"alarm":
+			alarm_by = a[0]
+			alarm_kind = a[1]
 		"hit":
 			if a[0] == me:
 				hurt_me(a[1], a[2])
@@ -365,6 +430,68 @@ func snd(k: String, pos: Vector2, vol := 1., flat := false) -> void:
 
 func sound(k: String, pos: Vector2, vol := 1.) -> void:
 	ev("snd", [k, pos, vol])
+
+# A noise you make yourself: you hear it now, the others hear it from the host.
+func loud(k: String, pos: Vector2, vol := 1.) -> void:
+	snd(k, pos, vol, true)
+	if net.is_client():
+		net.act("snd", [k, pos, vol])
+	elif net.is_coop():
+		net.send_ev("sndx", [k, pos, vol, me])
+
+func fx_all(kind: String, pos: Vector2, dir: Vector2, n: int) -> void:
+	if net.is_client():
+		view_call("fx", [kind, pos, dir, n, null])
+	else:
+		fx(kind, pos, dir, n)
+
+# ---------------------------------------------------------------- pointing things out
+func point_at(pos: Vector2) -> void:
+	var best := -1
+	var bd := 1.3
+	for n in npcs.list:
+		if n.state == "gone" or n.get("vis", 1.) < .3:
+			continue
+		var d: float = minf(n.pos.distance_to(pos), (n.pos - Vector2(0, .6)).distance_to(pos))
+		if d < bd:
+			bd = d
+			best = n.id
+	var label := ""
+	if best < 0:
+		for o in world.objs:
+			if not o.gone and Rect2(o.pos.x, o.pos.y - (o.h + o.z) / PX, o.w, o.d + (o.h + o.z) / PX).has_point(pos):
+				label = NAMED.get(o.base, "")
+				for k in ["case_", "gold", "cash", "cooler", "painting"]:
+					if label == "" and String(o.base).begins_with(k):
+						label = NAMED[k]
+				if label != "":
+					break
+	var a := [me, best, pos, label]
+	if net.is_client():
+		net.act("ping", a.slice(1))
+	else:
+		ev("ping", a)
+
+func add_ping(a: Array) -> void:
+	var slot := int(a[0])
+	var id := int(a[1])
+	for q in pings.duplicate():
+		if (id >= 0 and q.id == id) or (id < 0 and q.id < 0 and q.slot == slot):
+			pings.erase(q)
+			if id >= 0 and q.slot == slot and q.t < 8. and q.T > 5.:
+				return                 # pointing at them twice takes the mark off
+	var secs := 25. if id >= 0 else 9.
+	pings.append({"slot": slot, "id": id, "pos": a[2], "label": a[3], "t": 0., "T": secs})
+	if pings.size() > 10:
+		pings.pop_front()
+	var p := by_slot(slot)
+	if slot != me and not p.is_empty():
+		var what: String = a[3]
+		if id >= 0:
+			var n: Dictionary = npcs.by_id(id)
+			what = "" if n.is_empty() else WHO.get(n.kind, "SOMEBODY")
+		toast("%s MARKED %s." % [p.name, what if what != "" else "A SPOT"], D.CREW[slot % 4])
+	snd("ping", local().pos, .6, true)
 
 func fx(kind: String, pos: Vector2, dir := Vector2.ZERO, n := 1, extra = null) -> void:
 	ev("fx", [kind, pos, dir, n, extra])
@@ -445,17 +572,24 @@ func raise_heat(n: int) -> void:
 			tally.t_heat = job_t
 		ev("heat", [n])
 
-func call_police(why: String, secs := -1.) -> void:
+func call_police(why: String, secs := -1., kind := "call") -> void:
 	if scene != "job" or net.is_client() or over != "":
+		return
+	if jam_t > 0. and wave == 0 and police_t < 0.:
+		ev("toast", ["JAMMER BLOCKED IT: %s" % why, "8fe08a"])
+		way("jam")
 		return
 	raise_heat(2)
 	var t: float = secs if secs > 0. else float(world.data.police)
 	if police_t < 0. and wave == 0:
 		police_t = t
-		alarm_by = why
-		ev("toast", ["%s POLICE IN %d." % [why, int(t)], "ff7a7a"])
+		ev("alarm", [why, kind])
+		var tag: String = {"loud": "LOUD ALARM", "silent": "SILENT ALARM", "fire": "FIRE ALARM", "call": "911 CALL"}.get(kind, "ALERT")
+		ev("toast", ["%s: %s - POLICE IN %dS." % [tag, why, int(t)], "ff7a7a" if kind != "silent" else "ff9ad0"])
 	elif wave == 0:
 		police_t = minf(police_t, t)
+		if alarm_kind != "loud" and kind == "loud":
+			ev("alarm", [why, kind])
 
 # ---------------------------------------------------------------- finishing
 func exit_rect() -> Rect2:
@@ -470,40 +604,58 @@ func try_leave() -> bool:
 		if not p.dead and not ex.has_point(p.pos):
 			ev("toast", ["WAIT FOR EVERYBODY.", "ffd88a"])
 			return false
+	var left := []
 	for p in players:
 		if not p.dead:
 			stash += p.bag + p.heavy_v
 			if p.heavy == "lootsafe":
 				way("carry")
-	ev("over", ["paid", tally_up()])
+		elif not ex.has_point(p.pos):
+			left.append(p.slot)          # dragged to the car counts as coming home
+	ev("over", ["paid", tally_up(left)])
 	return true
 
-func tally_up() -> Dictionary:
+func tally_up(left: Array = []) -> Dictionary:
 	var lines := [["THE TAKE", stash]]
-	var tags := []
+	var mult := 1.
+	var running := stash
+	if stash > 0.:
+		var mults := []
+		if heat == 0:
+			mults.append(["NOBODY NOTICED", 1.5])
+		elif heat == 1:
+			mults.append(["NO CALL WENT OUT", 1.25])
+		if tally.down == 0 and tally.kills == 0:
+			mults.append(["NOT A SCRATCH ON ANYONE", 1.2])
+		if tally.shots == 0:
+			mults.append(["NEVER FIRED", 1.15])
+		if tally.hurt == 0 and heat == 2:
+			mults.append(["COULDN'T HIT YOU", 1.15])
+		if job_t <= D.JOBS[world.name].par:
+			mults.append(["IN AND OUT", 1.15])
+		for m in mults:
+			var f: float = m[1]
+			var gain := running * (f - 1.)
+			running *= f
+			mult *= f
+			lines.append([m[0], gain, f])
 	if tally.seen and not tally.tape and stash > 0.:
 		lines.append(["FACE ON CAMERA. LAWYER, 15%", -stash * .15])
-	if tally.civ > 0:
-		lines.append(["PEOPLE WHO DIDN'T NEED TO DIE", -250. * tally.civ])
-	if stash > 0.:
-		if heat == 0:
-			tags.append(["NOBODY NOTICED", .25])
-		elif heat == 1:
-			tags.append(["NO CALL WENT OUT", .1])
-		if tally.down == 0 and tally.kills == 0:
-			tags.append(["NOT A SCRATCH ON ANYONE", .1])
-		if tally.shots == 0:
-			tags.append(["NEVER FIRED", .05])
-		if tally.hurt == 0 and heat == 2:
-			tags.append(["COULDN'T HIT YOU", .1])
-		if job_t <= D.JOBS[world.name].par:
-			tags.append(["IN AND OUT", .15])
-		for t in tags:
-			lines.append([t[0], stash * t[1]])
+	var room := maxf(D.BILL_MAX * stash, 1200.)
+	for k in [["civ", "BYSTANDERS KILLED"], ["armed", "GUARDS KILLED"], ["cop", "OFFICERS KILLED"]]:
+		var n := int(tally.bill[k[0]])
+		if n > 0:
+			var c := minf(room, n * maxf(D.BILL[k[0]][0] * stash, D.BILL[k[0]][1]))
+			room -= c
+			if c > 0.:
+				lines.append(["%s X%d" % [k[1], n], -c])
+	for s in left:
+		var q := by_slot(s)
+		lines.append(["LEFT %s BEHIND. BAIL" % q.get("name", "A FRIEND"), -maxf(D.LEFT[0] * stash, D.LEFT[1])])
 	var total := 0.
 	for l in lines:
 		total += l[1]
-	return {"lines": lines, "total": maxf(0., total), "t": job_t, "map": world.name, "kills": tally.kills, "take": stash, "by": alarm_by}
+	return {"lines": lines, "total": total, "mult": mult, "left": left, "t": job_t, "map": world.name, "kills": tally.kills, "take": stash, "by": alarm_by, "kind": alarm_kind}
 
 func finish(how: String, res: Dictionary) -> void:
 	if over != "":
@@ -517,11 +669,16 @@ func finish(how: String, res: Dictionary) -> void:
 	save.vest = false
 	var p := local()
 	if how == "paid":
-		save.stock.smoke = maxi(1, int(p.gad.smoke))
-		save.stock.c4 = int(p.gad.c4)
-		save.bank += res.total
+		for k in D.SUPPLIES:
+			save.stock[k] = int(p.gad[k])
+		save.stock.smoke = maxi(1, int(save.stock.smoke))
+		if me in result.get("left", []):
+			# bail comes out of the crew's end, the half share out of yours
+			result.lines.append(["YOU NEVER MADE THE CAR. HALF SHARE", -maxf(0., result.total) * .5])
+			result.total -= maxf(0., result.total) * .5
+		save.bank = maxf(0., save.bank + result.total)
 		var b: Dictionary = save.best.get(res.map, {"cash": 0., "time": 9999.})
-		result.new_cash = res.total > b.cash
+		result.new_cash = res.total > b.cash and res.total > 0.
 		result.new_time = res.t < b.time and res.take > 0.
 		b.cash = maxf(b.cash, res.total)
 		if res.take > 0.:
@@ -531,8 +688,7 @@ func finish(how: String, res: Dictionary) -> void:
 		snd("start", p.pos, .9, true)
 		snd("win", p.pos, .8, true)
 	else:
-		save.stock.smoke = 1
-		save.stock.c4 = 0
+		save.stock = {"smoke": 1, "flash": 0, "c4": 0, "jam": 0}
 		snd("lose", p.pos, .8, true)
 	store()
 
@@ -547,6 +703,7 @@ func hurt_me(dmg: int, dir: Vector2) -> void:
 	shake = maxf(shake, .55)
 	stop(.05)
 	p.use_t = 0.
+	pad.rumble(.6, 1., .22)
 	snd("grunt", p.pos, .9, true)
 	if hud != null:
 		hud.red = 1.
@@ -575,7 +732,19 @@ func die_me() -> void:
 
 func crew_down() -> void:
 	if not any_alive():
-		ev("over", ["dead", {"t": job_t, "map": world.name, "total": 0., "take": stash, "lines": [], "by": alarm_by}])
+		ev("over", ["dead", {"t": job_t, "map": world.name, "total": 0., "take": left_there(), "lines": [], "left": [], "by": alarm_by}])
+
+# Everything you had your hands on: in the car, in bags, in arms and all over the floor.
+func left_there() -> float:
+	var v := stash
+	for p in players:
+		v += p.bag + p.heavy_v
+	for id in items:
+		v += items[id].v
+	for o in world.objs:
+		if o.base == "lootsafe" and not o.gone:
+			v += o.n
+	return v
 
 func spill(p: Dictionary) -> void:
 	var v: float = p.bag
@@ -608,6 +777,9 @@ func step(dt: float) -> void:
 	toast_list = toast_list.filter(func(t): return t.age < 4.5)
 	if over != "":
 		over_t += dt
+	for q in pings:
+		q.t += dt
+	pings = pings.filter(func(q): return q.t < q.T)
 	if stop_t > 0.:
 		stop_t -= dt
 		return
@@ -631,7 +803,7 @@ func step(dt: float) -> void:
 	for n in npcs.list:
 		n.prev = n.pos
 	var mine := local()
-	var inp := read_input() if bot.is_empty() else bot
+	var inp := read_input(dt) if bot.is_empty() else bot
 	if over == "paid" or fade_to != "":
 		inp = {"mv": Vector2.ZERO, "aim": mine.pos + mine.aim}
 	control(mine, inp, sdt)
@@ -645,6 +817,7 @@ func step(dt: float) -> void:
 	for n in npcs.list:
 		if npcs.upright(n):
 			bodies.append({"pos": n.pos, "player": false, "id": n.id})
+	jam_t = maxf(0., jam_t - sdt)
 	for h in world.move_doors(sdt, bodies):
 		if h[0] == -9:
 			snd("door", world.doors[h[1]].rect.get_center(), .5 if h[2] else .7)
@@ -715,10 +888,16 @@ func _unhandled_input(e: InputEvent) -> void:
 	if hud == null:
 		return
 	if e is InputEventMouseMotion:
-		if wheel:
-			wheel_v = (wheel_v + e.relative).limit_length(60.)
+		if e.relative.length() > 3. and time - wheel_t > .1:
+			pad.on = false
+		if wheel and not pad.on and view != null:
+			wheel_v = (e.position - hud.wheel_mid()) / view.scale_px
+		return
+	if e is InputEventJoypadButton or e is InputEventJoypadMotion:
+		pad_event(pad.event(e))
 		return
 	if e is InputEventKey and e.pressed and not e.echo:
+		pad.on = false
 		var key: int = e.physical_keycode if e.physical_keycode != 0 else e.keycode
 		if key == KEY_F11 or (key == KEY_ENTER and e.alt_pressed):
 			toggle_full()
@@ -738,6 +917,7 @@ func _unhandled_input(e: InputEvent) -> void:
 	elif e is InputEventKey and not e.pressed and (e.physical_keycode == KEY_Q or e.keycode == KEY_Q) and wheel:
 		close_wheel()
 	elif e is InputEventMouseButton and e.pressed:
+		pad.on = false
 		if hud.click(e.button_index):
 			return
 		if e.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -746,6 +926,24 @@ func _unhandled_input(e: InputEvent) -> void:
 			cycle(1)
 		else:
 			pressed["m%d" % e.button_index] = true
+
+func pad_event(k: String) -> void:
+	if k == "":
+		return
+	if k == "-jLB" and wheel:
+		close_wheel()
+	if k.begins_with("-") or hud.pad_key(k):
+		return
+	pressed[k] = true
+	if over != "" and over_t > .35:
+		if not net.is_client():
+			if k == "jX":
+				goto_map(world.name)
+			elif k in ["jA", "jB", "jMENU"]:
+				goto_map("den")
+		return
+	if k == "jLB" and menu == "" and over == "":
+		open_wheel()
 
 func _exit_tree() -> void:
 	# say goodbye, so the others are not left waiting for somebody who quit
@@ -767,15 +965,21 @@ func open_wheel() -> void:
 	wheel = true
 	wheel_v = Vector2.ZERO
 	wheel_t = time
+	# the pointer starts in the middle every time and goes back where it was afterwards
+	if hud != null and not pad.on and bot.is_empty():
+		mouse_was = get_window().get_mouse_position()
+		get_window().warp_mouse(hud.wheel_mid())
 	snd("wheel", Vector2.ZERO, .6, true)
 
 func wheel_pick() -> int:
-	if wheel_v.length() < 14.:
+	if wheel_v.length() < 26.:
 		return -1
 	return posmod(roundi((wheel_v.angle() + PI / 2.) / (TAU / D.WHEEL.size())), D.WHEEL.size())
 
 func close_wheel() -> void:
 	wheel = false
+	if hud != null and not pad.on and bot.is_empty():
+		get_window().warp_mouse(mouse_was)
 	var p := local()
 	var k := wheel_pick()
 	if k >= 0:
@@ -792,9 +996,17 @@ func cycle(d: int) -> void:
 	var have := ["hands"] + D.WHEEL.filter(func(w): return combat.has(p, w))
 	combat.equip(p, have[posmod(maxi(0, have.find(p.w)) + d, have.size())])
 
-func read_input() -> Dictionary:
+func read_input(dt: float) -> Dictionary:
+	if pad.on:
+		pad.sample()
+		mouse = local().pos + pad.aim * pad.dist
 	var i := {"mv": Vector2.ZERO, "aim": mouse}
 	if menu != "" or over != "" or hud == null or not get_window().has_focus():
+		return i
+	if pad.on:
+		pad.read(i, local(), dt)
+		if wheel and (pad.rs.length() > .3 or pad.ls.length() > .3):
+			wheel_v = (pad.rs if pad.rs.length() > .3 else pad.ls).normalized() * 60.
 		return i
 	i.mv = Vector2(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)), float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W)))
 	i.sprint = Input.is_physical_key_pressed(KEY_SHIFT)
@@ -812,6 +1024,11 @@ func read_input() -> Dictionary:
 	i.throw = pressed.has(KEY_G)
 	i.drop = pressed.has(KEY_X)
 	i.mask = pressed.has(KEY_V)
+	i.ping = pressed.has(KEY_T) or pressed.has("m%d" % MOUSE_BUTTON_MIDDLE)
+	i.hold = i.use or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	i.press = i.use_p or pressed.has("m1")
+	i.cancel = i.dive
+	i.dir = hud.dial_dir()
 	var p := local()
 	var have := D.WHEEL.filter(func(w): return combat.has(p, w))
 	for k in mini(9, have.size()):
@@ -848,13 +1065,15 @@ func control(p: Dictionary, inp: Dictionary, dt: float) -> void:
 			noise(p.pos, 4.)
 			snd("thud", p.pos, .4)
 		return
-	if inp.get("crouch_p", false):
+	if inp.get("crouch_p", false) and uses.game == null:
 		p.crouch = not p.crouch
-	var mv: Vector2 = inp.mv.limit_length(1.)
+	if inp.get("ping", false):
+		point_at(inp.aim)
+	var mv: Vector2 = inp.mv.limit_length(1.) if uses.game == null else Vector2.ZERO
 	var sprint: bool = inp.get("sprint", false) and mv != Vector2.ZERO and p.heavy == "" and p.drag < 0 and not p.ads
 	if sprint:
 		p.crouch = false
-	if inp.get("dive", false) and p.dive <= 0. and p.dive_cd <= 0. and p.heavy == "" and over == "":
+	if inp.get("dive", false) and uses.game == null and p.dive <= 0. and p.dive_cd <= 0. and p.heavy == "" and over == "":
 		start_dive(p, mv if mv != Vector2.ZERO else p.aim)
 	if p.dive > 0.:
 		p.dive -= dt
@@ -867,12 +1086,12 @@ func control(p: Dictionary, inp: Dictionary, dt: float) -> void:
 		if p.heavy != "":
 			sp = CARRY if p.heavy == "lootsafe" else 2.5
 		if p.drag >= 0:
-			sp = 1.8
+			sp = 1.8 if p.drag < Uses.HAUL else 2.4
 		if p.ads:
 			sp = minf(sp, 2.2)
 		if p.use_t > 0.:
 			sp *= .25
-		sp *= 1. - minf(.28, p.bag_w * .006)
+		sp *= 1. - minf(.28, p.bag_w * .006) * (.5 if "bag" in p.kit else 1.)
 		var want := mv * sp
 		p.vel = p.vel.lerp(want, 1. - exp(-dt * (22. if want.length() >= p.vel.length() - .1 else 18.)))
 	var before: Vector2 = p.pos
@@ -887,7 +1106,7 @@ func control(p: Dictionary, inp: Dictionary, dt: float) -> void:
 		p.step = .95 if sprint else .75
 		if not p.crouch:
 			snd(("step%d" % rng.randi_range(0, 3)) if world.indoors(p.pos) else ("wetstep%d" % rng.randi_range(0, 1)), p.pos, .5 if sprint else .28, true)
-			noise(p.pos, 5.2 if sprint else 1.6, "step", p.slot)
+			noise(p.pos, (5.2 if sprint else 1.6) * (.4 if "shoes" in p.kit else 1.), "step", p.slot)
 	var ang: float = p.aim.angle()
 	if sprint and p.raise <= 0. and p.swing <= 0.:
 		ang = p.vel.angle()
@@ -964,7 +1183,7 @@ func remote_player(p: Dictionary, dt: float) -> void:
 # ---------------------------------------------------------------- co-op state
 func pack_player(p: Dictionary) -> Array:
 	var f := int(p.mask) | int(p.crouch) << 1 | int(p.dead) << 2 | int(p.uniform) << 3 | int(p.ads) << 4
-	return [p.slot, p.pos if p.slot == me else p.net_pos, p.aim.angle(), p.act, p.w, f, p.hp, p.bag, p.heavy, p.drag, p.look.coat_i, p.look.mask_i, p.crime, p.use_t, p.keys.keys(), p.bag_w, p.heavy_v]
+	return [p.slot, p.pos if p.slot == me else p.net_pos, p.aim.angle(), p.act, p.w, f, p.hp, p.bag, p.heavy, p.drag, p.look.coat_i, p.look.mask_i, p.crime, clampf(p.use_t / maxf(.01, p.use_need), 0., 1.), p.keys.keys(), p.bag_w, p.heavy_v, p.use_txt if p.use_t > 0. else "", p.finish]
 
 func put_state(a: Array) -> void:
 	var p := by_slot(int(a[0]))
@@ -990,6 +1209,9 @@ func put_state(a: Array) -> void:
 			uses.dress(p)
 	p.crime = a[12]
 	p.use_t = a[13]
+	p.use_need = 1.
+	p.use_txt = a[17]
+	p.finish = clampi(int(a[18]), 0, D.FINISH.size() - 1)
 	p.keys = {}
 	for k in a[14]:
 		p.keys[k] = true
@@ -1023,7 +1245,7 @@ func take_world_state(s: Dictionary) -> void:
 	job_t = s.s[4]
 
 func welcome() -> Dictionary:
-	return {"map": world.name, "log": log_ev, "players": players.map(func(p): return [p.slot, p.name, p.look.coat_i, p.look.mask_i, p.pos]), "cops": npcs.cop_log}
+	return {"map": world.name, "paint": int(save.paint), "log": log_ev, "players": players.map(func(p): return [p.slot, p.name, p.look.coat_i, p.look.mask_i, p.pos]), "cops": npcs.cop_log}
 
 func take_welcome(slot: int, w: Dictionary) -> void:
 	var old: Dictionary = local().look
@@ -1034,6 +1256,7 @@ func take_welcome(slot: int, w: Dictionary) -> void:
 		p.look = coat_look(int(a[2]), int(a[3])) if p.slot != me else old
 		players.append(p)
 	menu = ""
+	paint = int(w.paint)
 	enter(w.map)
 	for a in w.players:
 		by_slot(int(a[0])).pos = a[4]
@@ -1068,6 +1291,7 @@ func go_solo() -> void:
 	me = 0
 	p.slot = 0
 	players = [p]
+	paint = int(save.paint)
 	fade_to = ""
 	enter("den")
 
@@ -1097,6 +1321,10 @@ func peer_act(slot: int, k: String, a: Array) -> void:
 			p.bag = a[0]
 			spill(p)
 			crew_down()
+		"snd":
+			ev("sndx", [a[0], a[1], clampf(a[2], 0., 1.), slot])
+		"ping":
+			ev("ping", [slot, a[0], a[1], a[2]])
 		"dropw":
 			drop_weapon(a[0], a[1], a[2])
 		"stow":
